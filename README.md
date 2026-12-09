@@ -9,7 +9,7 @@
   <sub> 原名：ComfyUI-Element_TileUpscale </sub>
 
 专为图像编辑模型设计的分块精修 / 编辑 / 放大 ComfyUI 扩展（仅限单图），提供强大的分块控制与局部精修能力。
-支持模型：Qwen-Image 2.1 / Edit 2509 / 2511、FLUX.3 / FLUX.2 klein、Krea2 + identity_edit lora、Moss + Moss-Image-Edit lora、MiniMax-H3-Image、MiniMax-H3-Video（仅拆分节点工作流）。
+支持模型：Qwen-Image 2.1 / Edit 2509 / 2511、FLUX.3 / FLUX.2 klein、Krea2 + identity_edit lora、Moss + Moss-Image-Edit lora、MiniMax-H3-Image、MiniMax-H3-Video（仅拆分节点工作流）、Ideogram 4.6 dev。
 
 ✨ 分块放大：告别传统 img2img 的跨块撕裂。
 用分块参考保证跨块一致性。你可以放心将 Denoise 重绘强度拉高至 0.7–1.0，同时完美保持原图的人物身份、结构与纹理细节。支持自定义每采样步的参考强度，精准平衡“修复强度”与“一致性”，这是传统 img2img 分块放大无法做到的。
@@ -75,6 +75,7 @@
 | 模型 | 推荐降噪值 | 参考注入方式 | 一致性 | 说明 |
 |---|---|---|---|---|
 | **Qwen-Image 2.1** | **1.0** | 参考 latent 精确插在 vision token 位置（image_slots），tile 保持原尺寸不 resize | ★★★★★ | 参考信号最原生，多数情况下可直接拉满。细节完全由模型生成，同时身份 / 结构保持一致 |
+| **Ideogram 4.6 DEV** | **0.7 – 1.0** | 纯文本 Qwen3-VL（13 层 tap）条件 + `ref_latents` VAE 参考，无 vision grounding | ★★★★ 待测 | 参考作为 `[text, refs, image]` 独立序列段注入，`grounding_px` 不参与。提示词建议先过官方 `Ideogram 4.6 Magic Prompt`（配 magic_prompt lora）改写成结构化 JSON caption。 |
 | **Qwen-Image Edit 2511** | **1.0** | 384×384 vision bucket + reference latent 双通道 | ★★★★ | 同 2509，推荐直接用 1.0 ，缺少细节 |
 | **Qwen-Image Edit 2509** | **1.0** | 384×384 vision bucket + reference latent 双通道 | ★★★★ | 与 2511 同源，参考通道成熟，可拉满，缺少细节 |
 | **FLUX.2 klein base** | **0.7 – 1.0** | 仅 reference-latent 通道（text encoder 为纯文本，无 vision grounding） | ★★★★ | 缺少 vision 通道, 面部有些油, 偏色, 可使用[Smart merge images节点](https://github.com/supElement/ComfyUI_Element_easy) 做色彩或变形校正，搭配防偏移类lora使用时可提升至★★★★☆ |
