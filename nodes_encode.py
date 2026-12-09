@@ -6,6 +6,7 @@ per-tile LATENT + CONDITIONING，供原生 KSampler 逐 tile 去噪。
 - Qwen Edit 类 tokenizer（图像槽）→ grounded conditioning
 - Krea 2 identity-edit → in-context reference_latents
 - MiniMax-H3-Image → minimax_refs 参考通道 + 1024 短边 vision（Picture 1）
+- Ideogram 4.6 → 纯文本 Qwen3-VL 条件 + ref_latents VAE 参考
 - 其它模型 → 通用 reference_latents（静态参考；逐步削弱交给 ElementStrengthSchedule）
 """
 
@@ -19,6 +20,7 @@ from .common import (
     _reference_method,
     _tokenizer_handles_images,
     _is_flux2_family,
+    _is_ideogram4,
     _is_moss_image,
     _is_minimax_image,
     _is_minimax_video,
@@ -84,7 +86,8 @@ class ElementTileEncode:
                                                     "Qwen Edit 2509/2511: area bucket, 0 or >=384 = official 384x384 resize. "
                                                     "Qwen Image 2.1: ignored. Krea 2: caps the vision input's longest side. "
                                                     "MiniMax-H3-Image: vision short edge, 0 = official 1024 (the VAE reference stays at core's 1024-2048 short edge). "
-                                                    "MiniMax-H3-Video: vision short edge, 0 = p-h3 image rule's 1MP area (the VAE reference matches the tile area)."}),
+                                                    "MiniMax-H3-Video: vision short edge, 0 = p-h3 image rule's 1MP area (the VAE reference matches the tile area). "
+                                                    "Ideogram 4.6: ignored (references are VAE latents only)."}),
             },
         }
 
@@ -133,11 +136,13 @@ class ElementTileEncode:
             minimax = _is_minimax_image(model) or minimax_video
             moss = _is_moss_image(model)
             flux_latent = _is_flux2_family(model)
+            ideogram = _is_ideogram4(model)
         else:
             krea2 = family == "krea2"
             minimax = family == "minimax"
             moss = family == "moss"
             flux_latent = family in ("flux2", "flux3")
+            ideogram = family == "ideogram4"
             logging.info("[TileEncode] model family from ElementStrengthSchedule: %s", family)
         has_in_context_patch = krea2 and _has_krea2_in_context_patch(model)
         in_context = krea2 and (reference_mode or has_in_context_patch)
@@ -171,9 +176,15 @@ class ElementTileEncode:
                              "Picture 1 (minimax_refs + vision) and is re-injected every step."
                              "%s", "MiniMax-H3-Video" if minimax_video else "MiniMax-H3-Image",
                              " Latent is packed as (video, zero audio)." if minimax_video else "")
+            elif ideogram:
+                mode = "conditioning (Ideogram 4.6 refs)"
+                logging.info("[TileEncode] Ideogram 4 detected; each tile rides as a VAE "
+                             "reference latent (ref_latents) on the text-only Qwen3-VL "
+                             "conditioning. A 4.0 model ignores the references.")
             elif family in ("krea2", "qwen21", "qwen_edit") or (
                     auto and any(p.strip() for p in prompts)
-                    and _tokenizer_handles_images(clip) and not flux_latent):
+                    and _tokenizer_handles_images(clip) and not flux_latent
+                    and not ideogram):
                 grounded = True
                 mode = "conditioning (grounded)"
 

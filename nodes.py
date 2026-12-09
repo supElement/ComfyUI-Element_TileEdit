@@ -24,6 +24,7 @@ from .common import (
     _reference_method,
     _tokenizer_handles_images,
     _is_flux2_family,
+    _is_ideogram4,
     _is_moss_image,
     _is_minimax_image,
     _is_krea2,
@@ -69,7 +70,8 @@ class TiledUpscale:
     OUTPUT_IS_LIST = (False, True, True, False)
     FUNCTION = "refine"
     DESCRIPTION = ("All-in-one tiled refine/upscale for reference-latent edit models (Qwen Image "
-                   "2.1 / Edit 2509 / 2511, FLUX.2 klein, Krea 2, MiniMax-H3-Image and similar). Upscales, splits "
+                   "2.1 / Edit 2509 / 2511, FLUX.2 klein, Krea 2, MiniMax-H3-Image, "
+                   "Ideogram 4.6 and similar). Upscales, splits "
                    "into overlapping tiles, regenerates each tile at full tile resolution and "
                    "blends everything into one image. Works with any model/conditioning/vae "
                    "combination that is valid on its own: models without reference-latent support "
@@ -123,7 +125,8 @@ class TiledUpscale:
                                "bucket, 0 or >=384 = official 384x384 resize. Qwen Image 2.1: ignored. "
                                "Krea 2: caps the vision input's longest side, 0 = tile size. "
                                "MiniMax-H3-Image: vision short edge, 0 = official 1024 (the VAE "
-                               "reference stays at core's 1024-2048 short edge)."}),
+                               "reference stays at core's 1024-2048 short edge). "
+                               "Ideogram 4.6: ignored (references are VAE latents only)."}),
                 "reference_strength": ("STRING", {"default": "1.0,1.0,0.95,0.9,0.8", "multiline": False, "tooltip":
                     "A list of reference strengths for each step, corresponding strictly to the number of steps."
                     "Supports delimiters such as commas (Chinese or English), enumeration commas (、), and colons. A single value applies to all steps; "
@@ -210,6 +213,7 @@ class TiledUpscale:
         strength_values = _parse_strength_schedule(reference_strength)
         krea2 = _is_krea2(model.get_model_object("diffusion_model"))
         minimax = _is_minimax_image(model)
+        ideogram = _is_ideogram4(model)
 
         if reference_mode and not krea2:
             logging.warning("[TiledUpscale] reference_mode (Krea 2 identity-edit) only applies "
@@ -248,6 +252,11 @@ class TiledUpscale:
                     mode = "conditioning (MiniMax-H3-Image)"
                     logging.info("[TiledUpscale] MiniMax-H3-Image detected; each tile rides as "
                                  "Picture 1 (minimax_refs + vision) and is re-injected every step.")
+                elif ideogram:
+                    mode = "conditioning (Ideogram 4.6 refs)"
+                    logging.info("[TiledUpscale] Ideogram 4 detected; each tile rides as a VAE "
+                                 "reference latent (ref_latents); the Qwen3-VL text encoder "
+                                 "stays text-only. A 4.0 model ignores the references.")
                 elif _tokenizer_handles_images(clip) and not _is_flux2_family(model):
                     grounded_conditioning = True
                     mode = "conditioning (grounded)"

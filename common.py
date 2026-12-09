@@ -116,6 +116,17 @@ def _is_flux2_family(model):
     except Exception:
         return False
 
+def _is_ideogram4(model):
+    """Ideogram 4/4.6 DiT。条件来自 Qwen3-VL 的 13 层文本特征，参考图只以
+    VAE latent 形式进序列（4.6 的 ref_latents），文本编码器没有可用的 vision
+    条件通道，因此不能走 grounded 路径。"""
+    try:
+        dm = model.get_model_object("diffusion_model")
+    except Exception:
+        return False
+    return "ideogram" in type(dm).__name__.lower()
+
+
 def _is_moss_dm(dm):
     """直接对 DiT 对象判断，供 wrapper 内部（executor.class_obj）使用。
     MOSS-Image 的 DiT 有 shared_block_modulation + video_embedder 这对独有属性；
@@ -275,6 +286,7 @@ _ELEMENT_FAMILIES = {
     "moss":      {"label": "MOSS-Image - ref_kv/ref_latents",           "channels": ("ref_kv", "ref_latents")},
     "flux2":     {"label": "FLUX.2 Klein - ref_latents",                "channels": (("args", 2),)},
     "flux3":     {"label": "FLUX.3 Klein - ref_states",                 "channels": ("ref_states", "ref_latents")},
+    "ideogram4": {"label": "Ideogram 4.6 - ref_latents",                "channels": ("ref_latents",)},
     "generic":   {"label": "generic - ref_latents/reference_latents",   "channels": ("ref_latents", "reference_latents", "positional")},
 }
 
