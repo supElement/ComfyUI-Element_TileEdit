@@ -147,14 +147,43 @@ export async function eeRunIsolatedPromptCore(node, logTag = "IsolatedPreview") 
             console.warn(`[${logTag}] node not found in prompt:`, selectedNodeId);
             return;
         }
+        // 新版前端（comfy-vue）的 executed 事件只对“前端自己入队、且归属当前工作流”的
+        // prompt 回调 onExecuted；直接 fetch POST /prompt 不会触发节点的 onExecuted（预览图/结果
+        // 回不到节点上）。新版前端的 app.queuePrompt(number, batchCount, {queueNodeIds}) 支持
+        // 局部执行（服务端 partial_execution_targets 只跑目标节点及依赖），并由前端登记归属、
+        // 自动附带 workflow_metadata，所以优先走它；旧版前端没有该参数，仍走下面的直提 /prompt。
+        const _isNewQueue = (() => {
+            try {
+                if (app.queueSubmission && typeof app.queueSubmission.queuePrompt === "function") return true;
+                return /queueNodeIds|queueSubmission/.test(String(app.queuePrompt || ""));
+            } catch (_) { return false; }
+        })();
+        if (_isNewQueue) {
+            try {
+                const ok = await app.queuePrompt(-1, 1, { queueNodeIds: [selectedNodeId] });
+                if (ok !== false) {
+                    console.log(`[${logTag}] queued (partial):`, selectedNodeId);
+                    return;
+                }
+            } catch (e) {
+                console.warn(`[${logTag}] partial queuePrompt failed, fallback to direct /prompt:`, e);
+            }
+        }
+        // 旧版前端 / 回退：直提依赖子图 → POST /prompt（front，带 workflow_metadata）
+        const wfId = p?.workflow?.id;
+        const body = {
+            prompt: isolatedPrompt,
+            client_id: api.clientId ?? undefined,
+            front: true,
+            extra_data: { front: true },
+        };
+        if (wfId && wfId !== "00000000-0000-0000-0000-000000000000") {
+            body.workflow_metadata = { workflow_id: wfId };
+        }
         const res = await api.fetchApi("/prompt", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                prompt: isolatedPrompt,
-                client_id: api.clientId ?? undefined,
-                extra_data: { front: true },
-            }),
+            body: JSON.stringify(body),
         });
         if (!res.ok) {
             const errText = await res.text().catch(() => "");

@@ -682,8 +682,13 @@ class TileSplitUI {
       const parts = nodes.map(n => `${n.id}:${n.type}`).sort();
       const links = [];
       const lk = g?.links || {};
-      for (const k in lk) {
-        const l = lk[k];
+      // 新版前端 graph.links 是 Map（或代理），旧版是普通对象：两种都兼容
+      let linkList = [];
+      try {
+        if (typeof lk.values === "function") linkList = Array.from(lk.values());
+        else linkList = Object.values(lk);
+      } catch (_) { linkList = []; }
+      for (const l of linkList) {
         if (l && l.origin_id != null) links.push(`${l.origin_id}>${l.target_id}`);
       }
       links.sort();
@@ -833,8 +838,8 @@ class TileSplitUI {
     <span class="ets-dclass"></span>
     <label class="ets-dconf-wrap" title="置信度阈值 (0-1) | Confidence threshold (0-1)">conf <input type="number" class="ets-dnum ets-dconf" min="0" max="1" step="0.05"></label>
     <label class="ets-dmax-wrap" title="SAM3.1 每个类别最多检测数量 | SAM3.1 max detections per category">max <input type="number" class="ets-dnum ets-dmax" min="1" max="100" step="1"></label>
-    <label class="ets-dlock-wrap" title="lock 开：运行工作流时每次都用所选模型重新检测，并用新结果替换自动检测框（原行为）。| lock 关：运行工作流时不再强制检测，直接使用画布上现有的框（删除/调整后的结果会被保留）；detect 按钮仍可手动触发检测。 | ON: re-run detection on every workflow run and replace auto boxes (previous behavior). OFF: workflow run uses the current boxes as-is, no forced re-detection (manual detect still works).">
-      lock <input type="checkbox" class="ets-dlock">
+    <label class="ets-dlock-wrap" title="force 开：运行工作流时强制用所选模型重新检测，并用新结果替换自动检测框。| force 关：运行工作流时不再强制检测，直接使用画布上现有的框（删除/调整后的结果会被保留）；detect 按钮仍可手动触发检测。 | ON: force re-detection on every workflow run and replace auto boxes. OFF: workflow run uses the current boxes as-is, no forced re-detection (manual detect still works).">
+      force <input type="checkbox" class="ets-dlock">
     </label>
     <button class="ets-detect" title="立即检测当前图像中的目标并生成框图层 | Detect objects in the current image now">detect</button>
   </div>
@@ -874,6 +879,8 @@ class TileSplitUI {
     this._models = null;
     this._modelsLoading = null;
     this._detecting = false;
+    this._pendingDetect = false;
+    this._pendingDetectTimer = 0;
     this._doptSig = "";
 
     eeMarkForward(this.root);
@@ -944,8 +951,8 @@ class TileSplitUI {
       this.state.detect_lock = !!this.dlockEl.checked;
       this.saveState();
       this.status(this.state.detect_lock
-        ? "lock on: workflow run re-detects every time"
-        : "lock off: workflow run keeps the current boxes");
+        ? "force on: workflow run re-detects every time"
+        : "force off: workflow run keeps the current boxes");
     });
 	
     const gapp = this.root.querySelector("#ets-gappend");
@@ -1070,6 +1077,18 @@ class TileSplitUI {
       }, 100);
     });
     setTimeout(() => this._ro.observe(this.root), 100);
+
+    // 等待上游出图时若执行报错/被中断：结束等待，避免 detect 一直卡在“…”状态
+    this._execErrCb = (ev) => {
+      if (!this._pendingDetect) return;
+      const d = ev?.detail || {};
+      const msg = String(d.exception_message || d.message || "").split("\n")[0].trim();
+      this._clearPendingDetect("upstream run failed" + (msg ? ": " + msg : ""));
+    };
+    try {
+      api.addEventListener?.("execution_error", this._execErrCb);
+      api.addEventListener?.("execution_interrupted", this._execErrCb);
+    } catch (_) {}
   }
   detachEvents() {
     this._unsubs.forEach(u => { try { u(); } catch (_) {} });
@@ -1079,6 +1098,15 @@ class TileSplitUI {
 	clearTimeout(this._dptimer);
 	clearTimeout(this._statusTimer);
 	clearTimeout(this._roT);
+    clearTimeout(this._pendingDetectTimer);
+    this._pendingDetect = false;
+    try {
+      if (this._execErrCb) {
+        api.removeEventListener?.("execution_error", this._execErrCb);
+        api.removeEventListener?.("execution_interrupted", this._execErrCb);
+      }
+    } catch (_) {}
+    this._execErrCb = null;
     this.removeDocDragListeners();
   }
 
@@ -1091,18 +1119,99 @@ class TileSplitUI {
     return "/view?" + q.toString();
   }
   
+  /* ---- 输入连接解析（兼容新旧版 litegraph：graph.links 可能是 Map 或普通对象；
+         slot.link 可能是 link id、link 对象，或用 node.getInputLink(slot) 读取） ---- */
+  inputSlotIndex(name = "image") {
+    const ins = this.node?.inputs || [];
+    let idx = ins.findIndex(x => x && x.name === name);
+    if (idx < 0) idx = ins.findIndex(x => x && String(x.type || "").toUpperCase() === "IMAGE");
+    return idx;
+  }
+
+  _linkById(id) {
+    try {
+      if (id == null) return null;
+      const g = app.graph;
+      if (!g) return null;
+      if (typeof g.getLink === "function") { const l = g.getLink(id); if (l) return l; }
+      const lk = g.links;
+      if (!lk) return null;
+      if (typeof lk.get === "function") return lk.get(id) || null;
+      return lk[id] || null;
+    } catch (_) { return null; }
+  }
+
+  _linkFromSlot(node, idx) {
+    try {
+      if (!node || idx == null || idx < 0) return null;
+      if (typeof node.getInputLink === "function") {
+        try { const l = node.getInputLink(idx); if (l) return l; } catch (_) {}
+      }
+      const inp = (node.inputs || [])[idx];
+      let id = inp && inp.link;
+      if (id != null && typeof id === "object") id = id.id ?? null;
+      return id != null ? this._linkById(id) : null;
+    } catch (_) { return null; }
+  }
+
+  _nodeById(id) {
+    try {
+      const g = app.graph;
+      if (!g || id == null) return null;
+      if (typeof g.getNodeById === "function") return g.getNodeById(id) || null;
+      return (g._nodes || []).find(n => n && n.id === id) || null;
+    } catch (_) { return null; }
+  }
+
+  // 上游节点若带 image 下拉框（LoadImage / LoadImageOutput 等），直接给出文件引用
+  _widgetImageRef(up) {
+    try {
+      const w = (up?.widgets || []).find(x => x && x.name === "image");
+      const v = w && w.value;
+      if (Array.isArray(v) && v[0]) return { filename: String(v[0]), subfolder: v[1] || "", type: v[2] || "input" };
+      if (typeof v === "string" && v) {
+        // "name.png [output]" / "dir/name.png [temp]"：方括号里是目录类型，斜杠前是子目录
+        const m = v.match(/^(.*?)\s*\[([^\]]*)\]$/);
+        const raw = (m ? m[1] : v).trim();
+        let type = m ? String(m[2] || "").trim().toLowerCase() : "input";
+        if (type !== "input" && type !== "output" && type !== "temp") type = "input";
+        const norm = raw.replace(/\\/g, "/");
+        const slash = norm.lastIndexOf("/");
+        if (slash >= 0) return { filename: norm.slice(slash + 1), subfolder: norm.slice(0, slash), type };
+        return { filename: norm, subfolder: "", type };
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  // 透传类节点（不改变像素，只原样转发 IMAGE）：继续向上找可解析的加载器
+  _isPassthroughUpstream(up) {
+    const t = String(up?.type || up?.constructor?.comfyClass || up?.constructor?.name || "");
+    return /^(PreviewImage|SaveImage|PreviewAny|Reroute)$/i.test(t);
+  }
+
   upstreamImageRef() {
     try {
-      const inp = (this.node.inputs || []).find(i => i.name === "image");
-      const link = inp && inp.link != null ? app.graph.links[inp.link] : null;
-      const up = link ? app.graph.getNodeById(link.origin_id) : null;
-      if (!up) return null;
-      const v = up.widgets?.find(x => x.name === "image")?.value;
-      if (Array.isArray(v) && v[0]) return { filename: v[0], subfolder: v[1] || "", type: v[2] || "input" };
-      if (typeof v === "string" && v) {
-        const m = v.match(/^(.*?)\s*\[([^\]]*)\]$/);
-        if (m) return { filename: m[1].trim(), subfolder: m[2].trim(), type: "input" };
-        return { filename: v, subfolder: "", type: "input" };
+      const link = this.inputLinkObj();
+      if (!link) return null;
+      let up = this._nodeById(link.origin_id);
+      const seen = new Set();
+      for (let depth = 0; up && depth < 8; depth++) {
+        if (seen.has(up.id)) break;
+        seen.add(up.id);
+        const ref = this._widgetImageRef(up);
+        if (ref) return ref;
+        if (!this._isPassthroughUpstream(up)) break;
+        const ins = up.inputs || [];
+        let nextLink = null;
+        for (let i = 0; i < ins.length; i++) {
+          const inp = ins[i];
+          if (inp && inp.type && String(inp.type).toUpperCase().indexOf("IMAGE") < 0) continue;
+          const l = this._linkFromSlot(up, i);
+          if (l) { nextLink = l; break; }
+        }
+        if (!nextLink) break;
+        up = this._nodeById(nextLink.origin_id);
       }
     } catch (_) {}
     return null;
@@ -1126,27 +1235,65 @@ class TileSplitUI {
     loader.src = url;
   }
 
+  inputLinkObj() {
+    const idx = this.inputSlotIndex();
+    if (idx < 0) return null;
+    return this._linkFromSlot(this.node, idx);
+  }
+
   inputConnected() {
     try {
-      const inp = (this.node.inputs || []).find(i => i.name === "image");
-      if (!inp) return false;
-      if (inp.link != null) return true;
-      if (typeof this.node.getInputLink === "function") return !!this.node.getInputLink(0);
+      const idx = this.inputSlotIndex();
+      if (idx < 0) return false;
+      const node = this.node;
+      if (typeof node.isInputConnected === "function") {
+        try { if (node.isInputConnected(idx)) return true; } catch (_) {}
+      }
+      return !!this._linkFromSlot(node, idx);
     } catch (_) {}
     return false;
   }
+  // 当前 image 输入连接来源的签名（用于识别“连接对象换了”）
+  _upstreamSig() {
+    try {
+      if (!this.inputConnected()) return "none";
+      const l = this.inputLinkObj();
+      return l ? `n${l.origin_id}:${l.origin_slot ?? 0}` : "conn";
+    } catch (_) { return "?"; }
+  }
   bindImageSource() {
-    const previewRef = this.state.preview_ref || this._previewRef;
-    if (this.inputConnected()) {
+    const connected = this.inputConnected();
+    const sig = this._upstreamSig();
+    const prevSig = this._boundSig;
+    const switched = prevSig !== undefined && prevSig !== sig;
+    this._boundSig = sig;
+    // 换了图像来源：上一个来源留下的自动检测框不再可信，先清掉
+    if (switched) this.dropAutoLayers();
+    if (connected) {
       const up = this.upstreamImageRef();
       if (up && up.filename) {
         this.setImg(this.imgUrl(up), "upstream", null);
         return;
       }
+      let previewRef = this.state.preview_ref || this._previewRef;
+      // preview_ref 记录了产生它的上游连接签名(up)。连接换成别的来源后，旧预览属于旧图
+      // （例如之前加载/运行过的图像 A），不能拿来当当前输入图像 B 显示或送去检测
+      if (previewRef && previewRef.up && previewRef.up !== sig) previewRef = null;
+      if (switched && previewRef && !previewRef.up) previewRef = null;
+      if (previewRef === null && this.state.preview_ref) {
+        this.state.preview_ref = null;
+        this._previewRef = null;
+        this.saveState();
+      }
       if (previewRef && previewRef.filename) {
         this.setImg(this.imgUrl(previewRef) + "&cb=" + Date.now(), "preview", previewRef);
         return;
       }
+      // 上游是采样器/解码器等需要执行才能出图的节点：此时还没有可显示的文件，
+      // 清掉可能残留的本地图/旧预览（含尺寸），避免画布显示旧图造成误判
+      // （点击 detect / ▶ 会先执行上游再出图）
+      const hasShown = !!(this._imgKind || this.srcW || this.srcH || this.state.src_w || this.state.src_h || this.imgEl.getAttribute("src"));
+      if (hasShown) this.clearImage(); else this.render();
       return;
     }
     const s = this.state.source;
@@ -1179,10 +1326,8 @@ class TileSplitUI {
   hookUpstreamWidget() {
     try {
       ETS_UPSTREAM.add(this);
-      const node = this.node;
-      const inp = (node.inputs || []).find(i => i.name === "image");
-      const link = inp && inp.link != null ? app.graph.links[inp.link] : null;
-      const up = link ? app.graph.getNodeById(link.origin_id) : null;
+      const link = this.inputLinkObj();
+      const up = link ? this._nodeById(link.origin_id) : null;
       const w = up?.widgets?.find(x => x.name === "image");
       if (!w || w.__etsUpHooked) return;
       w.__etsUpHooked = true;
@@ -1207,43 +1352,52 @@ class TileSplitUI {
   _handleExecuted(out) {
     out = out || {};
     let changed = false;
-    
-    if (out.src && out.src.w) {
-      if (this.state.src_w !== out.src.w || this.state.src_h !== out.src.h) {
-        this.state.src_w = out.src.w | 0;
-        this.state.src_h = out.src.h | 0;
-        this.srcW = this.state.src_w;
-        this.srcH = this.state.src_h;
+    // ComfyUI 会把 ui 每个键的值展开成 list（值为 list 本身则保持）：既兼容后端已包一层 list
+    // 的新格式（[obj]），也兼容旧格式/自定义返回（obj）
+    const pick = (v) => (Array.isArray(v) ? v[0] : v);
+    const srcInfo = pick(out.src);
+    const srcW = (srcInfo && typeof srcInfo === "object") ? (srcInfo.w | 0) : 0;
+    const srcH = (srcInfo && typeof srcInfo === "object") ? (srcInfo.h | 0) : 0;
+
+    if (srcInfo && typeof srcInfo === "object" && srcW && srcH) {
+      if (this.state.src_w !== srcW || this.state.src_h !== srcH) {
+        this.state.src_w = srcW;
+        this.state.src_h = srcH;
+        this.srcW = srcW;
+        this.srcH = srcH;
         changed = true;
       }
     }
     
-    const ref = out.preview;
-    if (ref && ref.filename) {
+    const ref = pick(out.preview);
+    if (ref && typeof ref === "object" && ref.filename) {
       const pr = { 
         filename: ref.filename, 
         subfolder: ref.subfolder || "", 
         type: ref.type || "input", 
         w: ref.w || 0, 
-        h: ref.h || 0 
+        h: ref.h || 0,
+        // 记录产生该预览的输入连接来源：连接换了之后旧预览会被判定为过期
+        up: this._upstreamSig(),
       };
       if (!this.state.preview_ref || 
           this.state.preview_ref.filename !== pr.filename || 
           this.state.preview_ref.w !== pr.w || 
-          this.state.preview_ref.h !== pr.h) {
+          this.state.preview_ref.h !== pr.h || 
+          this.state.preview_ref.up !== pr.up) {
         this._previewRef = pr;
         this.state.preview_ref = pr;
         changed = true;
       }
     }
     
-    const srcW = out.src ? out.src.w : 0, srcH = out.src ? out.src.h : 0;
-    if (out.bg_image && out.bg_image.length > 0) {
-      const img = out.bg_image[0];
+    const bgList = Array.isArray(out.bg_image) ? out.bg_image : (out.bg_image ? [out.bg_image] : []);
+    if (bgList.length > 0) {
+      const img = bgList[0];
       const url = api.apiURL(`/view?filename=${encodeURIComponent(img.filename)}&type=${img.type}&subfolder=${img.subfolder}&t=${Date.now()}`);
       const w = (img.w || srcW || 0) | 0, h = (img.h || srcH || 0) | 0;
       this.setImg(url, "preview", { w, h });
-    } else if (ref && ref.filename) {
+    } else if (ref && typeof ref === "object" && ref.filename) {
       const w = (ref.w || srcW || 0) | 0, h = (ref.h || srcH || 0) | 0;
       this.setImg(this.imgUrl(ref) + "&t=" + Date.now(), "preview", { w, h });
     }
@@ -1255,7 +1409,7 @@ class TileSplitUI {
     this.render();
 
     // 后端在 workflow 运行时自动检测的结果：替换旧的自动检测图层并显示 bbox 框
-    const det = out.detections;
+    const det = pick(out.detections);
     if (det && typeof det === "object") {
       const detCls = Array.isArray(det.classes) ? det.classes : [];
       if (det.ok && det.mode !== "sam3" && detCls.length && det.model) this._clsCache[det.model] = detCls;
@@ -1268,6 +1422,8 @@ class TileSplitUI {
           if (zmsg) msg = zmsg;
         }
         this.status(msg);
+        // 后端这次运行已经带着自动检测结果回来了：结束“点击 detect 后等待上游出图”的挂起状态
+        if (this._pendingDetect) this._clearPendingDetect();
       } else if (det.error) {
         this.status("auto detect failed: " + det.error);
       }
@@ -2083,8 +2239,24 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     if (document.activeElement !== this.dmaxEl) this.dmaxEl.value = s.detect_max ?? 8;
     if (document.activeElement !== this.dlockEl) this.dlockEl.checked = s.detect_lock !== false;
 
-    this.detectBtn.disabled = !!this._detecting || !this.srcW;
+    // 已接 image 端口但上游是采样器输出时，画布还没出图（srcW=0）也允许点 detect：
+    // 点击后先隔离执行上游拿到图像，再自动继续检测
+    this.detectBtn.disabled = !!this._detecting || (!this.srcW && !this.inputConnected());
     this.detectBtn.textContent = this._detecting ? "…" : "detect";
+    this.detectBtn.title = this.inputConnected() && !this.srcW && !this._pendingDetect
+      ? "立即检测当前图像中的目标并生成框图层（上游图像尚未生成：点击会先运行到本节点，出图后自动检测）"
+      : "立即检测当前图像中的目标并生成框图层 | Detect objects in the current image now";
+  }
+
+  _clearPendingDetect(statusMsg) {
+    if (!this._pendingDetect && !this._pendingDetectTimer) return false;
+    this._pendingDetect = false;
+    clearTimeout(this._pendingDetectTimer);
+    this._pendingDetectTimer = 0;
+    this._detecting = false;
+    this.syncDetectUI();
+    if (statusMsg) this.status(statusMsg);
+    return true;
   }
 
   dropAutoLayers() {
@@ -2101,7 +2273,10 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     if (this.inputConnected()) {
       const up = this.upstreamImageRef();
       if (up && up.filename) return up;
-      const pr = s.preview_ref || this._previewRef;
+      const sig = this._upstreamSig();
+      let pr = s.preview_ref || this._previewRef;
+      // 旧连接留下的预览（up 签名不一致）不能当当前输入图像送去检测
+      if (pr && pr.up && pr.up !== sig) pr = null;
       if (pr && pr.filename) return { filename: pr.filename, subfolder: pr.subfolder || "", type: pr.type || "input" };
       return null;
     }
@@ -2110,6 +2285,10 @@ Ctrl + drag on canvas to draw a layer box</div>`;
 
   async runDetect() {
     if (this._detecting) return;
+    if (this._pendingDetect) {
+      this.status("waiting for upstream image — detect starts automatically");
+      return;
+    }
     const s = this.state, mode = this._detectMode(), sam = mode === "sam3";
     const model = this._detectModel(mode);
     if (!model) { this.status("select a " + (sam ? "SAM3.1" : "YOLO") + " model first"); return; }
@@ -2120,9 +2299,30 @@ Ctrl + drag on canvas to draw a layer box</div>`;
       this.dpromptEl.focus();
       return;
     }
-    if (!this.srcW) { this.status("no image loaded"); return; }
+    if (!this.srcW && !this.inputConnected()) { this.status("no image loaded"); return; }
     const ref = this.detectImageRef();
-    if (!ref) { this.status("no image file yet — run the workflow once, then detect"); return; }
+    if (!ref) {
+      if (this.inputConnected()) {
+        // 上游接的是采样器/解码器等（没有可直接读取的图像文件）：
+        // 先隔离运行到本节点，等 onExecuted 把预览图送回来，_adoptDims 里自动继续检测
+        this._pendingDetect = true;
+        this._detecting = true;
+        this.syncDetectUI();
+        this.status("upstream image not computed yet — running to this node, detect continues automatically…");
+        clearTimeout(this._pendingDetectTimer);
+        this._pendingDetectTimer = setTimeout(() => {
+          this._clearPendingDetect("upstream image timeout — press ▶ once, then detect");
+        }, 300000);
+        try {
+          await eeRunIsolatedPromptCore(this.node, "TileSplit");
+        } catch (e) {
+          this._clearPendingDetect("run failed: " + (e?.message || e));
+        }
+        return;
+      }
+      this.status("no image file yet — run the workflow once, then detect");
+      return;
+    }
     const conf = sam ? (s.detect_sam_conf ?? 0.5) : (s.detect_yolo_conf ?? 0.25);
     this._detecting = true; this.syncDetectUI();
     this.status(sam ? "SAM3.1 detecting…" : "YOLO detecting…");
@@ -2247,7 +2447,7 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     if (!this.srcW) {
       this.placeholderEl.style.display = "flex";
       this.placeholderEl.textContent = this.inputConnected()
-        ? "image input connected — press ▶ (run to this node) once to display it\nor drop / paste / click here to load an image"
+        ? "image input connected — press ▶ (run to this node) once to display it\nor click detect: it runs the upstream image first, then detects automatically"
         : "drop / paste an image here, or click to load a file\n(image input port takes priority)";
     } else this.placeholderEl.style.display = "none";
   }
@@ -2277,6 +2477,11 @@ TileSplitUI.prototype._adoptDims = function (w, h) {
   this.saveState();
   this.layoutCanvas();
   this.render();
+  // 点击 detect 时上游图像还没生成 → 刚拿到预览图：自动继续检测
+  if (this._pendingDetect) {
+    this._clearPendingDetect();
+    setTimeout(() => { try { this.runDetect(); } catch (_) {} }, 30);
+  }
 };
 
 TileSplitUI.prototype.attachImageHooks = function () {
@@ -2309,7 +2514,8 @@ TileSplitUI.prototype.attachImageHooks = function () {
         return;
       }
     }
-    this.status("image failed to load");
+    if (this._pendingDetect) this._clearPendingDetect("image failed to load");
+    else this.status("image failed to load");
   });
 };
 
@@ -2373,6 +2579,7 @@ app.registerExtension({
         this.__ets?.hookUpstreamWidget();
         this.__ets?.bindImageSource();
         this.__ets?.syncLoadButton();
+        this.__ets?.syncDetectUI();
       }, 250);
       return r;
     };
