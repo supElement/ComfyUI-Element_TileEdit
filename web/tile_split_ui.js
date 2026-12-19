@@ -76,6 +76,7 @@ function defaultState() {
     source: null, src_w: 0, src_h: 0,
     detect_mode: "yolo", detect_yolo_model: "", detect_sam_model: "",
     detect_prompt: "", detect_filter: "", detect_yolo_conf: 0.25, detect_sam_conf: 0.5, detect_max: 8,
+    detect_lock: true,
     layers: [], selected: null, prompt_tab: "global",
   };
 }
@@ -616,8 +617,10 @@ function installStyles() {
 .ets-detect{height:22px;padding:0 8px;border:1px solid #2f7d55;background:#17301f;color:#7cf5b0;border-radius:4px;cursor:pointer;white-space:nowrap}
 .ets-detect:hover{background:#1f4a2e}
 .ets-detect:disabled{opacity:.4;cursor:not-allowed}
-.ets-dwrap .ets-detect{margin-left:auto}
+.ets-dwrap .ets-detect{margin-left:0}
 .ets-dwrap .ets-dclass{font-size:10px;line-height:22px;color:#8fa2c4;min-width:0;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;}
+.ets-dwrap .ets-dlock-wrap{margin-left:auto;display:inline-flex;align-items:center;gap:3px;color:#c3cfe2;white-space:nowrap;cursor:pointer;user-select:none}
+.ets-dwrap input[type=checkbox]{accent-color:#43d9d1;width:14px;height:14px;margin:0}
 .ets-dwrap .ets-dstate{min-width:58px;text-align:center;padding:0 8px !important;height:22px;background:#2a4b7a !important;border-color:#4e7fc0 !important;color:#fff !important}
 .ets-dwrap .ets-dstate:hover{background:#33588c !important}
 .ets-ptabs .ets-status{margin-left:4px;max-width:200px;flex:0 1 auto}
@@ -830,6 +833,9 @@ class TileSplitUI {
     <span class="ets-dclass"></span>
     <label class="ets-dconf-wrap" title="置信度阈值 (0-1) | Confidence threshold (0-1)">conf <input type="number" class="ets-dnum ets-dconf" min="0" max="1" step="0.05"></label>
     <label class="ets-dmax-wrap" title="SAM3.1 每个类别最多检测数量 | SAM3.1 max detections per category">max <input type="number" class="ets-dnum ets-dmax" min="1" max="100" step="1"></label>
+    <label class="ets-dlock-wrap" title="lock 开：运行工作流时每次都用所选模型重新检测，并用新结果替换自动检测框（原行为）。| lock 关：运行工作流时不再强制检测，直接使用画布上现有的框（删除/调整后的结果会被保留）；detect 按钮仍可手动触发检测。 | ON: re-run detection on every workflow run and replace auto boxes (previous behavior). OFF: workflow run uses the current boxes as-is, no forced re-detection (manual detect still works).">
+      lock <input type="checkbox" class="ets-dlock">
+    </label>
     <button class="ets-detect" title="立即检测当前图像中的目标并生成框图层 | Detect objects in the current image now">detect</button>
   </div>
   <div class="ets-ptabs">
@@ -864,6 +870,7 @@ class TileSplitUI {
     this.dconfEl = q(".ets-dconf");
     this.dmaxEl = q(".ets-dmax");
     this.dmaxWrap = q(".ets-dmax-wrap");
+    this.dlockEl = q(".ets-dlock");
     this._models = null;
     this._modelsLoading = null;
     this._detecting = false;
@@ -933,6 +940,13 @@ class TileSplitUI {
       this.saveState();
     });
     this.detectBtn.onclick = () => this.runDetect();
+    this.dlockEl.addEventListener("change", () => {
+      this.state.detect_lock = !!this.dlockEl.checked;
+      this.saveState();
+      this.status(this.state.detect_lock
+        ? "lock on: workflow run re-detects every time"
+        : "lock off: workflow run keeps the current boxes");
+    });
 	
     const gapp = this.root.querySelector("#ets-gappend");
     gapp.addEventListener("change", () => { 
@@ -2058,6 +2072,7 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     this.dconfEl.title = sam ? "SAM3.1 置信度阈值 (0-1) | SAM3.1 confidence threshold" : "YOLO 置信度阈值 (0-1) | YOLO confidence threshold";
     this.dmaxWrap.style.display = sam ? "" : "none";
     if (document.activeElement !== this.dmaxEl) this.dmaxEl.value = s.detect_max ?? 8;
+    if (document.activeElement !== this.dlockEl) this.dlockEl.checked = s.detect_lock !== false;
 
     this.detectBtn.disabled = !!this._detecting || !this.srcW;
     this.detectBtn.textContent = this._detecting ? "…" : "detect";
