@@ -8,18 +8,22 @@
 # ComfyUI-Element_TileEdit
   <sub> Original Name: ComfyUI-Element_TileUpscale </sub>
 
-A ComfyUI extension designed for image editing models, providing powerful tile control and local refinement capabilities for upscaling / editing / tiling (single image only).
+A ComfyUI extension designed for image editing models, providing powerful tile control and local refinement capabilities for upscaling (single image only).
 Supported models: Qwen-Image 2.1 / Edit 2509 / 2511, FLUX.3 / FLUX.2 klein, Krea2 + identity_edit lora, Moss + Moss-Image-Edit lora, MiniMax-H3-Image, MiniMax-H3-Video (only split node workflow), Ideogram 4.6 dev.
 
 ✨ Tile-based Upscaling: Say goodbye to cross-tile tearing in traditional img2img.
-Use tile references to ensure cross-tile consistency. You can confidently push Denoise redraw strength to 0.7–1.0 while perfectly maintaining the identity, structure, and texture details of the original image. Supports custom reference strength per sampling step to precisely balance "repair strength" and "consistency," something traditional img2img tiling upscaling cannot achieve.
+Use tile references to ensure cross-tile consistency. You can confidently push Denoise redraw strength to 0.7–1.0 while perfectly preserving the identity, structure, and texture details of the original image. Supports custom reference strength per sampling step to precisely balance "repair strength" and "consistency," something traditional img2img tile upscaling cannot achieve.
 
-✨ Tile Control and Local Refinement: Replace masks with spatial tiling.
-The manual split mode (by Manual) provides true "tile-level semantic isolation" and pixel-level control. For example: You can precisely select the layer containing the "white shirt" and only input "change to blue shirt" in the corresponding Layer's Prompt. The background, hair, table, etc., not selected will automatically fall into the Gap fill (filling) area and will not receive the instruction (or only receive basic global quality enhancement instructions), thus perfectly preserving their original state.
+✨ Tile Control and Local Refinement: Replace masks with spatial tiles.
+The manual split mode (by Manual) provides true "tile-level semantic isolation" and pixel-level control. For example: You can precisely select the layer containing the "white shirt" and enter only "change to blue shirt" in the corresponding Layer's Prompt. The background, hair, table, etc., not selected will automatically fall into the Gap fill (filling) area and will not receive the instruction (or only receive basic global quality enhancement instructions), thus perfectly maintaining their original state.
 > Operation method: CTRL + left-click drag to add tiles.
-> Independent Upscaling: Each manually split layer can have its own upscaling size, allowing the core editing area to achieve higher resolution and detail expression.
-> ⚠️ Editing with Krea2 model requires pairing with [krea2_identity_edit](https://huggingface.co/conradlocke/krea2-identity-edit/tree/main) lora.
-> ⚠️ Editing with Moss model requires pairing with [Moss-Image-Edit](https://huggingface.co/chinoll/Moss-Image-Edit/tree/main) lora.
+> 
+> Independent Upscaling: Each manually split layer can have its own upscaling size, allowing core editing areas to achieve higher resolution and detail expression.
+> 
+> Automatic Target Box Recognition (by Manual mode): In addition to freehand drawing, you can use YOLO (fast, such as face_yolov8n) or SAM3.1 (text prompts, more precise) to automatically detect targets in the image. The detected bbox is directly converted into a layer and displayed in the preview window. The subsequent prompt / tile / upscale / merge process is completely consistent with freehand drawing. Models are placed in `ComfyUI/models/yolo` (or `models/ultralytics/bbox`, `models/ultralytics/segm`) and `ComfyUI/models/checkpoints`.
+> 
+> ⚠️ Editing with Krea2 models requires pairing with [krea2_identity_edit](https://huggingface.co/conradlocke/krea2-identity-edit/tree/main) lora.
+> ⚠️ Editing with Moss models requires pairing with [Moss-Image-Edit](https://huggingface.co/chinoll/Moss-Image-Edit/tree/main) lora.
 ---
 
 <img width="2393" height="1096" alt="image" src="https://github.com/user-attachments/assets/73decc5b-71c1-4702-8b24-8ebb70ef6cc5" />
@@ -32,20 +36,20 @@ The manual split mode (by Manual) provides true "tile-level semantic isolation" 
 ## Why It's Needed
 Editing models are very picky about full-image input:
 
-> Image too large —— Most models start to degrade when the image exceeds 2K, some even above 1K, or even ignore instructions;
+> Image too large —— Most models start to degrade when the image exceeds 2K, some even above 1K, and may ignore instructions;
 > 
-> Target too small —— When the area to be refined is too small in the full image, direct editing is often ineffective or yields poor results;
+> Target too small —— When the area to be refined is too small compared to the full image, direct editing is often ineffective or yields poor results;
 > 
-> Too many instructions —— A single image cannot hold too many instructions, multiple instructions interfere with each other, and each other is forgotten.
+> Too many instructions —— A single image cannot hold too many instructions, and multiple instructions interfere with and forget each other.
 
-After tiling: Each tile returns to the model's comfortable resolution; small targets occupy their own tile and can also have their own upscaling multiplier; each instruction is only written into its own layer's prompt, and the unselected areas are automatically assigned to Gap fill, preserving their original state—using spatial isolation instead of instruction stacking.
+After tiling: Each tile returns to the model's comfortable resolution; small targets occupy their own tile and can have their own upscaling multiplier; each instruction is written only into its own layer prompt, and unselected areas are automatically assigned to Gap fill, maintaining their original state—replacing instruction stacking with spatial isolation.
 
 > Upscaling: The dead end of img2img
 > 
-> Traditional tiling upscaling (TTP, Ultimate SD Upscale, etc.) follows the img2img path, where "redraw strength" and "feature retention" share the same denoise channel: too low results in a plastic-like blur, too high causes identity drift, and the denoise value is locked between 0.1–0.5.
+> Traditional tile upscaling (TTP, Ultimate SD Upscale, etc.) follows the img2img path, where "redraw strength" and "feature preservation" share the same denoise channel: too low results in a plastic-like blur, too high causes identity drift, and denoise values are locked between 0.1–0.5.
 
-This extension injects the original image as an independent reference signal into the model—does not participate in noise addition, does not decay with denoise, and supports scheduling reference strength per sampling step. Denoise only handles redraw strength, which can be pushed to 0.7–1.0: details are generated by the model, identity and structure are anchored by each step's visible reference, achieving both clarity and consistency simultaneously; seams are blended using feathering weights + optional per-tile color matching to eliminate seams.  
-Neighbor context (only for integrated nodes): Already generated adjacent tiles will be fed back to the next tile as input context at full strength, making the model treat it as "content to be continued," rather than relying on blurred overlapping areas to hide seams. (For reference-anchored models, neighbor context mainly softens the microscopic texture of the seam band when denoise < 1; consistency of structure and identity is handled by the shared original image reference, which is why redo_first_tile is almost ineffective for editing models.)
+This extension injects the original image as an independent reference signal into the model—not participating in noise addition, not decaying with denoise—and supports scheduling reference strength per sampling step. Denoise only handles redraw strength, which can be pushed to 0.7–1.0: details are generated by the model, identity and structure are anchored by the visible reference at each step, achieving both clarity and consistency simultaneously; seams are blended using feathering weights + optional per-tile color matching to eliminate seams.  
+Neighbor context (only for integrated nodes): Already generated adjacent tiles will be fed back to the next tile as input context at full strength, making the model treat it as "content to be continued," rather than relying on overlapping areas to obscure seams with blurred mixing. (For reference-anchored models, neighbor context mainly softens the micro-texture of the seam band when denoise < 1; consistency in structure and identity is handled by the shared original image reference, which is why redo_first_tile is almost ineffective for editing models.)
 
 ---
 
@@ -53,20 +57,20 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
 
 #### 1. Relies on specific model capabilities and is not friendly to non-image editing models
 
-> The entire value of the node is built upon the premise that the **model has reference potential space reference capabilities**. When using models like SDXL, ordinary Flux t2i, Qwen-Image-2512 without reference capabilities, it degrades into a normal tiled img2img—**at this point, it is no better than tools like TTP**.
+> The entire value of the node is built upon the **model's ability to reference latent space**. Using models like SDXL, ordinary Flux t2i, Qwen-Image-2512 without reference capabilities will degrade into a normal tiled img2img—**at this point, it is no better than tools like TTP**.
 
 #### 2. Higher performance and memory overhead (within acceptable limits)
 
-> Each tile needs to **independently encode the reference latent**; when grounding is enabled, each tile also needs to **go through the text encoder's vision encoding all over again**. The more tiles, the linearly increasing this overhead.
+> Each tile requires **independent encoding of the reference latent**; when grounding is enabled, each tile also needs to **go through the text encoder's vision encoding** again. The more tiles, the linearly increasing this overhead.
 > 
-> Krea2's in-context path requires running the full DiT forward, with token sequences being `text + source + target` three segments concatenated, attention cost higher than the original long.
+> Krea2's in-context path requires running the full DiT forward, with token sequences being `text + source + target` three segments concatenated, attention costs higher than the original long.
 > 
-> As the number of tokens in a tile increases, the attention cost grows **quadratically**, so automatic tile size is limited to 1024–1536. The training resolution limit of identity-edit LoRA is about 2MP, and tiles should not exceed 2MP (1536²≈2.36MP is already over the limit, 1408²≈1.98MP is close to the limit).
+> As the number of tokens in a tile increases, attention costs grow **quadratically**, so automatic tile sizes are limited to 1024–1536. The training resolution limit of identity-edit LoRA is about 2MP, and tiles should not exceed 2MP (1536²≈2.36MP is already over the limit, 1408²≈1.98MP is close to the limit).
 
 #### 3. Does not guarantee correctness for unadapted models
 
-> The adapted families are: Krea 2 (identity-edit), MiniMax-H3-Image, MiniMax-H3-Video (split node), p-h3-image, Qwen Image 2.1, Qwen Edit 2509/2511, FLUX.2 Klein, FLUX.3 Klein, MOSS-Image, as well as general models supporting reference_latents. Other models (Qwen-Image-2512, SDXL series, ordinary Flux t2i, etc.) will degrade into normal tiled img2img.
-> Adaptable models only need to select `model_type` (auto = auto-identify) once in **Element Strength Schedule**, Encode will read the same selection as MODEL; without Schedule, Encode auto-identifies. Krea2's identity-edit needs to enable reference_mode, and its in-context forward needs to adapt parts that synchronize with the upstream internal layout.
+> The adapted families are: Krea 2 (identity-edit), MiniMax-H3-Image, MiniMax-H3-Video (split node), p-h3-image, Qwen Image 2.1, Qwen Edit 2509/2511, FLUX.2 Klein, FLUX.3 Klein, MOSS-Image, and general models supporting reference_latents. Other models (Qwen-Image-2512, SDXL series, ordinary Flux t2i, etc.) will degrade into normal tiled img2img.
+> Adaptable models only need to select `model_type` (auto = auto-identify) in **Element Strength Schedule** once, Encode will read the same selection as MODEL; without Schedule, Encode automatically identifies. Krea2's identity-edit needs to enable reference_mode, and its in-context forward needs to adapt parts that synchronize with the upstream internal layout.
 ## Recommended Denoising Values and Combinations
 
 | Model | Recommended Denoising Value | Reference Injection Method | Consistency | Description |
@@ -75,26 +79,26 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
 | **Ideogram 4.6 DEV** | **0.7 – 1.0** | Pure text Qwen3-VL (13-layer tap) conditioning + `ref_latents` VAE reference, no vision grounding | ★★★★ Under testing | Reference injected as `[text, refs, image]` independent sequence segment, `grounding_px` does not participate. Suggestion: First pass through official `Ideogram 4.6 Magic Prompt` (with magic_prompt lora) to rewrite as structured JSON caption. |
 | **Qwen-Image Edit 2511** | **1.0** | 384×384 vision bucket + reference latent dual channel | ★★★★ | Same as 2509, recommend using 1.0 directly, lacks details |
 | **Qwen-Image Edit 2509** | **1.0** | 384×384 vision bucket + reference latent dual channel | ★★★★ | Same source as 2511, reference channel mature, can be pushed to maximum, lacks details |
-| **FLUX.2 klein base** | **0.7 – 1.0** | Only reference-latent channel (text encoder is pure text, no vision grounding) | ★★★★ | Lacks vision channel, some oily faces, color bias, can use [Smart merge images node](https://github.com/supElement/ComfyUI_Element_easy) for color or deformation correction, can be improved to ★★★★★☆ when combined with anti-shift lora |
+| **FLUX.2 klein base** | **0.7 – 1.0** | Only reference-latent channel (text encoder is pure text, no vision grounding) | ★★★★ | Lacks vision channel, some oil on faces, color bias, can use [Smart merge images node](https://github.com/supElement/ComfyUI_Element_easy) for color or deformation correction, can be improved to ★★★★★☆ when combined with anti-shift lora |
 | **Krea2 + krea2_identity_edit** | **0.7 – 0.8** | Manually reconstruct `[text｜source(frame=1)｜target(frame=0)]` in-context forward | ★★★☆ | Best color consistency under high denoising, but sometimes dirty spots appear, 0.7–0.8 is the best balance between clarity and stability |
-| **MiniMax-H3-Image** | **0.8 - 1.0** | Conditioning `minimax_refs` reference channel (re-injected exactly as is per step) + `Picture 1:` vision | ★★★☆ | Reference injected as independent sequence segment, vision short edge 1024, VAE reference short edge 1024–2048. Recommend block resolution around 4MP, low resolution makes it hard to lock composition, structure will drift. |
+| **MiniMax-H3-Image** | **0.8 - 1.0** | Conditioning `minimax_refs` reference channel (re-injected exactly as is per step) + `Picture 1:` vision | ★★★☆ | Reference injected as independent sequence segment, vision short edge 1024, VAE reference short edge 1024–2048. Recommend block resolution around 4MP, low resolution makes it hard to lock composition, structure may drift. |
 | **FLUX.3 klein turbo** | **0.7 – 0.8** | text encoder only text effective, no vision grounding | ★★★ | Lacks details, prone to deformation (may also be due to comfyUI implementation issues), advantage is not easy to get dirty |
-| **FLUX.2 klein turbo** | **0.7 – 0.8** | Only reference-latent channel (text encoder is pure text, no vision grounding) | ★★★ | Lacks vision channel, reference signal one level weaker, very easy to get dirty, color bias, can use [Smart merge images node](https://github.com/supElement/ComfyUI_Element_easy) for color or deformation correction, can be improved to ★★★☆ when combined with anti-shift lora |
-| **MiniMax-H3-Video** | **0.8 - 1.0** | Same `minimax_refs` as H3-Image + `<Picture 1>:` vision; Sampling latent as `(video, 全零 audio)` two streams, decoding only takes video stream | ★★☆ | Only split node workflow. Replace H3-Image workflow model with H3 video model; reference size follows p-h3 image rules (vision 1MP area, VAE reference same area as block). Audio stream in sampling progress bar will be generated but discarded. Lacks details |
-| **MOSS-Image + Moss-Image-Edit** | **0.7 – 1** | Native `reference_latents` channel, uses `index_timestep_zero_text_start` layout; ComfyUI automatic pre-computation `ref_kv` acceleration | ★★☆ | New comfyUI native support for Edit LoRA.With the help of 1:1 size reference injection. Weak in visual semantic completion, global context understanding, and prior knowledge, resulting in insufficient details and blurriness. Due to first-step K/V pre-computation, first step is slightly longer. Recommend pairing with latest ComfyUI version (#17296). |
+| **FLUX.2 klein turbo** | **0.7 – 0.8** | Only reference-latent channel (text encoder is pure text, no vision grounding) | ★★★ | Lacks vision channel, reference signal one tier weaker, very easy to get dirty, color bias, can use [Smart merge images node](https://github.com/supElement/ComfyUI_Element_easy) for color or deformation correction, can be improved to ★★★☆ when combined with anti-shift lora |
+| **MiniMax-H3-Video** | **0.8 - 1.0** | Same `minimax_refs` as H3-Image + `<Picture 1>:` vision; sampling latent as `(video, 全零 audio)` two streams, decoding only takes video stream | ★★☆ | Only split node workflow. Replace H3-Image workflow model with H3 video model; reference size follows p-h3 image rules (vision 1MP area, VAE reference same area as block). Audio stream in sampling progress bar will be generated but discarded. Lacks details |
+| **MOSS-Image + Moss-Image-Edit** | **0.7 – 1** | Native `reference_latents` channel, uses `index_timestep_zero_text_start` layout; ComfyUI auto-precomputes `ref_kv` for acceleration | ★★☆ | New comfyUI native support for Edit LoRA.With the help of 1:1 size reference injection. Weak in visual semantic completion, global context understanding, and prior knowledge, resulting in insufficient details and blurriness. Due to first-step K/V pre-computation, first step is slightly longer. Recommend pairing with latest ComfyUI version (#17296). |
 | **Qwen-Image-2512/SDXL series** | **0.2 – 0.5** | None | ★ | Non-editing models lack consistency anchoring, even with ipadapter methods, results remain limited |
 
 > CFG values should be set according to the model used.
 > 
 > Editing model denoise range 0.6–1.0; non-editing model denoise value not exceeding 0.5.
 > 
-> Model combination strategy: Recommend using base or raw non-distilled models, paired with turbo lora (weight about 0.8, adjust according to specific model). This balances high-quality detail restoration of the base model with generation speed of the distilled model, and effectively avoids high-frequency artifacts (dirty spots) when directly using pure turbo models, which are prone to amplification.
+> Model combination strategy: Recommend using base or raw non-distilled models, paired with turbo lora (weight about 0.8, adjust per model). This balances high-quality detail restoration of the base model with generation speed of the distilled model, and effectively avoids high-frequency artifacts (dirty spots) when directly using pure turbo models, which are prone to amplification.
 
-> Reference strength curve (reference_strength): Recommend using an "early high, late low" tail-off curve. For example, with 4 steps total, you can set 1.0, 1.0, 0.9, 0.8. Since turbo models have very few steps, the impact of each step's strength on the result is significant, recommend keeping the reference strength above 0.7 throughout (otherwise image drift is likely); if feature drift occurs in practice, you can directly flatten the curve to all 1.0.
+> Reference strength curve (reference_strength): Recommend using a "high front, low back" tail-off curve. For example, with 4 steps total, you can set 1.0, 1.0, 0.9, 0.8. Since turbo models have very few steps, the impact of each step's strength on the result is significant, recommend keeping the reference strength above 0.7 throughout (otherwise image drift may occur); if feature drift is observed in actual use, you can directly flatten the curve to all 1.0.
 > 
-> Krea2 model tuning (when using Krea2 identity-edit mode in integrated nodes, `reference_mode` needs to be enabled): Recommend leaving negative_prompt completely empty. This is because krea2's identity-edit unconditional distribution during training is "same image + empty text", leaving it empty aligns perfectly with the training distribution; and in cfg=1.0, the node can also save negative prompt encoding time.
+> Krea2 model tuning (when using Krea2 identity-edit mode in integrated nodes, `reference_mode` needs to be enabled): Recommend leaving negative_prompt completely empty. This is because krea2's identity-edit unconditional distribution during training is "same image + empty text", leaving it empty aligns perfectly with the training distribution; and when cfg=1.0, the node can also save negative prompt encoding time.
 
-#### The above test quantity is limited, there are biases and subjective factors, and parameters still need to be adjusted according to different situations. Of course, you can also improve results by using enhanced lora or fine-tuned models, but this is not within the scope of testing.  
+#### The above test quantity is limited, there are biases and subjective factors, and parameters still need to be adjusted based on different situations. Of course, you can also improve results by using enhanced lora or fine-tuned models, but this is not within the scope of testing.  
 ---
 
 ## Global Prompt (Non by manual mode)
@@ -118,7 +122,6 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
 
 ### 💡 Recommended Template
   - sharpen and refine, preserve identity and structure, {global tone/lighting/style}, {quality terms}
----
 ## 📦 Installation
 
 ### Method 1: Manual Installation
@@ -140,9 +143,9 @@ Dependencies are the ComfyUI itself, no additional installations required.
 | **Element Tile Split** | Pure geometric splitting + image source input, no model dependency. The backend recalculates geometry in full during execution, while the frontend UI only serves as a preview. Outputs a single `tile_info` port. |
 | **Element Tile Info** | Expands Split's `tile_info` into `split_images / tile_masks / prompt / negative_prompt / grid / original_image` six ports, no parameters |
 | **Element Tile Encode** | Encodes each image / prompt into per-tile LATENT + CONDITIONING, sampling delegated to ComfyUI's native KSampler |
-| **Element Tile Merge** | Merges the list of per-tile decoded IMAGES using the same low-frequency/high-frequency separation + feathering weight, with optional per-tile color matching |
+| **Element Tile Merge** | Merges the list of images after per-tile decoding using the same low-frequency/high-frequency separation + feathering weight, with optional per-tile color matching |
 | **Element Krea2 In-Context Patch** | Model patch: Allows Krea2 to consume reference latent attached to conditioning via identity-edit's in-context layout |
-| **Element Strength Schedule** | Model patch: Attaches a progressive reference_strength schedule to the model, for use in ElementTileSplit + native KSampler workflows. KSampler's model input must connect to this node's output. The integrated node includes the same schedule and ignores upstream attachments, while the single-node workflow directly uses its built-in parameters. The i-th value affects the i-th sampling step (starting from 0); if fewer than steps, repeats the last value; if more, truncates; a single value = constant. 1.0 = full reference; 0 = no reference for that step; pure 0/1 list uses single multiplicative power, values ≠1 with decimals use double forward for those steps. Lower parameter settings increase drift; to ensure consistency, set early steps higher (suggest 1), then lower later steps based on the model used, which is more beneficial for flaw repair. Invalid for non-image editing models like sdxl, Qwen image 2512, etc. |
+| **Element Strength Schedule** | Model patch: Attaches a progressive reference_strength schedule to the model, for use in ElementTileSplit + native KSampler workflows. KSampler's model input must connect to this node's output. The integrated node includes the same schedule and ignores upstream attachments, while the single-node workflow directly uses its built-in parameters. The i-th value affects the i-th sampling step (starting from 0); if fewer than steps, repeats the last value; if more, truncates; a single value = constant. 1.0 = full reference; 0 = no reference for that step; a pure 0/1 list uses single multiplicative power, while values ≠1 for steps with decimals use double forward. Lower parameter settings increase drift; to ensure consistency, set earlier steps higher (suggest 1), then lower later steps based on the model used, which is more beneficial for flaw repair. Invalid for non-image editing models like sdxl, Qwen image 2512, etc. |
 
 ## Detailed Parameter Explanation: [Chinese](md/Description.md) | [English](md/Description_en.md)
 
@@ -156,9 +159,9 @@ Dependencies are the ComfyUI itself, no additional installations required.
 
 **How to split manually?**
 
-- Use the Element Tile Split node's by manual mode. Hold CTRL + left mouse button on the canvas, drag to add splits, and can be added consecutively.  
-- Each added split adds a corresponding layer in the right panel, and each layer can have its own prompt set in the layer prompts below.  
-- Drag layers with the mouse to adjust their order. The merge node merges the top layer last, so ensure the top layer is fully visible when multiple manual splits overlap.  
+- Use the Element Tile Split node's by manual mode. Hold down CTRL + left mouse button on the canvas, drag to add splits, and can be added consecutively.  
+- Each added split will add a corresponding layer in the right panel, and each layer can have its own prompt set in the layer prompts below.  
+- Drag layers with the mouse to adjust their order. The merge node will merge the top layer last, so ensure the top layer is fully visible when multiple manual splits overlap.  
 - Independent corner rounding: After selecting a layer, drag the cyan dots on the four corners to independently adjust the corner radius. The background padding will automatically fit the outer contour of the rounded corners.  
 - Unneeded splits can be deleted by pressing delete (layer), or by clicking the delete button on the corresponding layer.
 
@@ -170,7 +173,7 @@ Dependencies are the ComfyUI itself, no additional installations required.
 - Reduce tile_size (more splits, smaller blocks). For Edit 2509/2511, you can additionally lower grounding_px; Qwen 2.1's grounding_px is not calculated, only tile_size can be reduced.
 
 **MiniMax-H3-Image position shift after upscaling?**  
-- MiniMax-H3-Image is not suitable for low-resolution split images. Solution: Increase the resolution of each block generated to around 4MP.
+- MiniMax-H3-Image is not suitable for low-resolution split images. Solution: Increase the resolution of each block to around 4MP.
 
 **Can SDXL and other normal models be used?**  
 - Yes. The node automatically degrades to a normal split img2img, with reference latent ignored by the model, using denoise to control detail strength (start with 0.2 – 0.5).
@@ -188,5 +191,5 @@ Dependencies are the ComfyUI itself, no additional installations required.
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/supElement)
 
 **⚠️ Note:**  
-Whether you choose to sponsor or not, it will have no impact on the functionality or user experience of the plugin I provide. All content will remain free and open-source.  
+Whether you choose to sponsor or not, it will have no impact on the functionality or user experience of my plugin. All content will remain free and open-source.  
 **Please only consider sponsoring if you genuinely find these tools helpful, or if you have gained benefits from using them.**
