@@ -668,6 +668,10 @@ class TileSplitUI {
     this._imgKind = null; 
 	this._previewRef = null;
 	this._loadedMeta = null; 
+    this._detectPrep = false;
+    this._useExistingPreview = false;
+    this._runHash = null;
+    this._hashSeq = 0;
     this.build(); this.attachEvents(); 
 	this.bindImageSource(); this.render();
 	this.loadModels();
@@ -1085,9 +1089,25 @@ class TileSplitUI {
       const msg = String(d.exception_message || d.message || "").split("\n")[0].trim();
       this._clearPendingDetect("upstream run failed" + (msg ? ": " + msg : ""));
     };
+    // 上游没被改动时整条依赖链都命中缓存：本节点不会再次执行（不会触发 onExecuted），
+    // 此时直接把画布上现有预览当作最新结果继续检测，避免 detect 一直等待
+    this._cachedCb = (ev) => {
+      if (!this._pendingDetect) return;
+      const ids = (ev?.detail?.nodes || ev?.detail?.data?.nodes || []).map(String);
+      if (!ids.includes(String(this.node.id))) return;
+      const ref = this.detectImageRef();
+      this._clearPendingDetect();
+      if (ref) {
+        this._useExistingPreview = true;
+        setTimeout(() => { try { this.runDetect(); } catch (_) {} }, 30);
+      } else {
+        this.status("upstream image is cached but preview is missing — press ▶ once, then detect");
+      }
+    };
     try {
       api.addEventListener?.("execution_error", this._execErrCb);
       api.addEventListener?.("execution_interrupted", this._execErrCb);
+      api.addEventListener?.("execution_cached", this._cachedCb);
     } catch (_) {}
   }
   detachEvents() {
@@ -1105,8 +1125,10 @@ class TileSplitUI {
         api.removeEventListener?.("execution_error", this._execErrCb);
         api.removeEventListener?.("execution_interrupted", this._execErrCb);
       }
+      if (this._cachedCb) api.removeEventListener?.("execution_cached", this._cachedCb);
     } catch (_) {}
     this._execErrCb = null;
+    this._cachedCb = null;
     this.removeDocDragListeners();
   }
 
@@ -1261,6 +1283,58 @@ class TileSplitUI {
       return l ? `n${l.origin_id}:${l.origin_slot ?? 0}` : "conn";
     } catch (_) { return "?"; }
   }
+  // 上游依赖子图签名：包含本节点及所有上游节点的 class_type / 输入（提示词、seed、参数、上游图片名等），
+  // 用来判断画布上的预览图是否已经落后于当前上游参数（只比连接签名无法发现“改了采样器提示词/参数”）
+  _upstreamPromptHash(prompt) {
+    try {
+      const selfId = String(this.node.id);
+      const selfNode = prompt[selfId];
+      if (!selfNode) return "";
+      const iso = {};
+      const trace = (id) => {
+        const n = prompt[id];
+        if (!n || iso[id]) return;
+        iso[id] = [n.class_type, n.inputs];
+        const ins = n.inputs || {};
+        for (const k in ins) {
+          const v = ins[k];
+          if (Array.isArray(v) && v.length === 2) trace(String(v[0]));
+        }
+      };
+      // 只统计上游依赖，不包含本节点自己的输入（layout_data 会随画框/检测变化，与上游出图无关）
+      const selfIns = selfNode.inputs || {};
+      for (const k in selfIns) {
+        const v = selfIns[k];
+        if (Array.isArray(v) && v.length === 2) trace(String(v[0]));
+      }
+      const str = JSON.stringify(iso);
+      let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+      for (let i = 0; i < str.length; i++) {
+        const c = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193);
+        h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+      }
+      return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0") + ":" + str.length;
+    } catch (_) { return ""; }
+  }
+  async _computeUpstreamHash() {
+    try {
+      const p = await app.graphToPrompt();
+      return this._upstreamPromptHash(p?.output || {});
+    } catch (_) { return ""; }
+  }
+  // 运行结束后异步补记当前预览对应的上游签名（例如用户直接点 ▶ 运行时）
+  _capturePreviewHash(pr) {
+    const seq = (this._hashSeq = (this._hashSeq || 0) + 1);
+    this._computeUpstreamHash().then((h) => {
+      if (!h || seq !== this._hashSeq) return;
+      const cur = this.state.preview_ref || this._previewRef;
+      if (!cur || cur.filename !== pr.filename || (cur.up || "") !== (pr.up || "")) return;
+      if (cur.up_hash === h) return;
+      cur.up_hash = h;
+      this.saveState();
+    }).catch(() => {});
+  }
   bindImageSource() {
     const connected = this.inputConnected();
     const sig = this._upstreamSig();
@@ -1380,14 +1454,27 @@ class TileSplitUI {
         // 记录产生该预览的输入连接来源：连接换了之后旧预览会被判定为过期
         up: this._upstreamSig(),
       };
-      if (!this.state.preview_ref || 
-          this.state.preview_ref.filename !== pr.filename || 
-          this.state.preview_ref.w !== pr.w || 
-          this.state.preview_ref.h !== pr.h || 
-          this.state.preview_ref.up !== pr.up) {
+      // detect 触发的隔离运行：签名在入队前已经算好，直接同步记下，避免后续自动检测误判过期
+      if (this._runHash) {
+        pr.up_hash = this._runHash;
+        this._runHash = null;
+      }
+      const cur = this.state.preview_ref;
+      if (!cur || 
+          cur.filename !== pr.filename || 
+          cur.w !== pr.w || 
+          cur.h !== pr.h || 
+          cur.up !== pr.up) {
         this._previewRef = pr;
         this.state.preview_ref = pr;
         changed = true;
+        if (!pr.up_hash) this._capturePreviewHash(pr);
+      } else if (pr.up_hash) {
+        if (cur.up_hash !== pr.up_hash) { cur.up_hash = pr.up_hash; changed = true; }
+      } else if (!cur.up_hash) {
+        this._capturePreviewHash(cur);
+      } else {
+        this._capturePreviewHash(cur);
       }
     }
     
@@ -2253,6 +2340,7 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     this._pendingDetect = false;
     clearTimeout(this._pendingDetectTimer);
     this._pendingDetectTimer = 0;
+    this._runHash = null;
     this._detecting = false;
     this.syncDetectUI();
     if (statusMsg) this.status(statusMsg);
@@ -2284,7 +2372,7 @@ Ctrl + drag on canvas to draw a layer box</div>`;
   }
 
   async runDetect() {
-    if (this._detecting) return;
+    if (this._detecting || this._detectPrep) return;
     if (this._pendingDetect) {
       this.status("waiting for upstream image — detect starts automatically");
       return;
@@ -2300,13 +2388,36 @@ Ctrl + drag on canvas to draw a layer box</div>`;
       return;
     }
     if (!this.srcW && !this.inputConnected()) { this.status("no image loaded"); return; }
-    const ref = this.detectImageRef();
+    this._detectPrep = true;
+    let ref = null, curHash = "";
+    try {
+      ref = this.detectImageRef();
+      // 上游是采样器 / VAEDecode 等需要执行才出图的节点：检查画布上的预览是否对应当前上游参数
+      // （用户可能改了提示词 / seed / 模型 / 上游图片）。预览过期或还没有预览 → 先重跑上游再检测
+      if (this._useExistingPreview) {
+        this._useExistingPreview = false;
+      } else if (this.inputConnected() && !this.upstreamImageRef()) {
+        curHash = await this._computeUpstreamHash();
+        const pr = this.state.preview_ref || this._previewRef;
+        const sig = this._upstreamSig();
+        if (curHash && ref) {
+          const fresh = !!(pr && pr.up === sig && pr.up_hash && pr.up_hash === curHash);
+          if (!fresh) ref = null;
+        }
+      } else {
+        this._useExistingPreview = false;
+      }
+    } finally {
+      this._detectPrep = false;
+    }
+    if (this._detecting) return;
     if (!ref) {
       if (this.inputConnected()) {
-        // 上游接的是采样器/解码器等（没有可直接读取的图像文件）：
-        // 先隔离运行到本节点，等 onExecuted 把预览图送回来，_adoptDims 里自动继续检测
+        // 上游接的是采样器/解码器等（没有可直接读取的图像文件），或上游参数已改动：
+        // 先隔离运行到本节点，等 onExecuted 把新预览图送回来，_adoptDims 里自动继续检测
         this._pendingDetect = true;
         this._detecting = true;
+        this._runHash = curHash || null;
         this.syncDetectUI();
         this.status("upstream image not computed yet — running to this node, detect continues automatically…");
         clearTimeout(this._pendingDetectTimer);
