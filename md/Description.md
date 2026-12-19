@@ -162,6 +162,10 @@
 
 ### 自动检测 bbox（YOLO / SAM3.1，仅 `by Manual` 模式）
 
+<img width="926" height="1053" alt="image" src="https://github.com/user-attachments/assets/496971fb-fc51-4add-b3aa-3ba8c626d964" />
+
+<img width="924" height="1053" alt="image" src="https://github.com/user-attachments/assets/33fbcb66-6886-428c-b3ad-de93d47dab43" />
+
 `by Manual` 模式下，除了 `Ctrl + 拖拽` 手动画框，还可以用检测模型自动找出画面中的目标（人脸、手、人物、物体等）并生成框图层。检测控件组独占一行，位于 `layer prompt / global prompt` 行**上方**，切到 `by count / by size` 时整组隐藏；不选模型时该行不参与任何计算。
 
 ```
