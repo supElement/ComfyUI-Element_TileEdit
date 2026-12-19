@@ -1,8 +1,10 @@
 """YOLO / SAM3.1 object detection backend for Element Tile Split (by Manual mode).
 
-- YOLO series: any ultralytics `.pt` model under
+- YOLO series: ultralytics `.pt` or Element Tile Edit `.safetensors` models under
   `models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm`
-  (e.g. `face_yolov8n.pt`). Fast, returns bbox per detection.
+  (e.g. `face_yolov8n.pt` / `face_yolov8n.safetensors`). `.safetensors` files are
+  produced by `tools/convert_yolo_to_safetensors.py` and loaded without pickle
+  (network rebuilt from metadata + plain tensors). Fast, returns bbox per detection.
 - SAM3.1: native ComfyUI checkpoints (default folder `models/checkpoints`,
   e.g. `sam3.1_multiplex_fp16.safetensors`). Text-prompted open-vocabulary
   detection; more precise, returns bbox per detection.
@@ -21,7 +23,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import struct
+import tempfile
 import threading
 import time
 import traceback
@@ -41,6 +45,9 @@ _YOLO_GROUP_LABEL = {
     "ultralytics/bbox": "ultralytics/bbox",
     "ultralytics/segm": "ultralytics/segm",
 }
+# .pt: 原版 ultralytics checkpoint；.safetensors: 由 tools/convert_yolo_to_safetensors.py 转换（不 pickle）
+_YOLO_EXTS = (".pt", ".safetensors")
+_YOLO_ST_FORMAT = "ets_yolo_safetensors_v1"
 _SAM_EXTS = (".safetensors", ".pt", ".pth", ".ckpt")
 # Native ComfyUI SAM3 / SAM3.1 state_dict keys (see comfy/model_detection.py)
 _SAM3_TRUNK_KEY = "detector.backbone.vision_backbone.trunk.blocks.0.attn.qkv.weight"
@@ -54,16 +61,40 @@ def _models_dir():
     return folder_paths.models_dir
 
 
-def _safetensors_keys(path):
-    """仅读取 safetensors 头部的 key 列表（不加载权重）。"""
+def _safetensors_header(path):
+    """仅读取 safetensors 头部：返回 (keys, metadata)；读取/解析失败抛异常。"""
     with open(path, "rb") as f:
-        n = struct.unpack("<Q", f.read(8))[0]
+        raw = f.read(8)
+        if len(raw) < 8:
+            return None, {}
+        n = struct.unpack("<Q", raw)[0]
         if n <= 0 or n > 256 * 1024 * 1024:
-            return None
+            return None, {}
         hdr = json.loads(f.read(n))
     if not isinstance(hdr, dict):
+        return None, {}
+    meta = hdr.get("__metadata__")
+    if not isinstance(meta, dict):
+        meta = {}
+    keys = set(hdr.keys()) - {"__metadata__"}
+    return keys, meta
+
+
+def _safetensors_keys(path):
+    """仅读取 safetensors 头部的 key 列表（不加载权重）。"""
+    keys, _meta = _safetensors_header(path)
+    return keys
+
+
+def read_yolo_safetensors_meta(path):
+    """读取 ETS 转换出的 YOLO safetensors 元数据；不是该格式返回 None。"""
+    try:
+        _keys, meta = _safetensors_header(path)
+    except Exception:
         return None
-    return set(hdr.keys()) - {"__metadata__"}
+    if not meta or meta.get("format") != _YOLO_ST_FORMAT:
+        return None
+    return meta
 
 
 def _looks_like_native_sam3(path):
@@ -97,11 +128,25 @@ def list_models(force=False):
             names = sorted(os.listdir(d), key=str.lower)
         except Exception:
             continue
+        # 同一模型同时有 .pt 和 .safetensors 时只列一个条目，优先 safetensors（更安全的格式）
+        found = {}
         for fn in names:
-            if not fn.lower().endswith(".pt"):
+            low = fn.lower()
+            if not low.endswith(_YOLO_EXTS):
                 continue
-            if not os.path.isfile(os.path.join(d, fn)):
+            full = os.path.join(d, fn)
+            if not os.path.isfile(full):
                 continue
+            ext = os.path.splitext(low)[1]
+            if ext == ".safetensors" and read_yolo_safetensors_meta(full) is None:
+                # 不是本扩展转换格式的 safetensors（缺少 yaml/names 元数据），无法加载，跳过
+                continue
+            stem = os.path.splitext(fn)[0].lower()
+            prev = found.get(stem)
+            if prev is None or (prev[1] != ".safetensors" and ext == ".safetensors"):
+                found[stem] = (fn, ext)
+        for stem in sorted(found, key=lambda s: found[s][0].lower()):
+            fn, _ext = found[stem]
             yolo.append({
                 "value": f"{sub}/{fn}",
                 "label": fn,
@@ -165,15 +210,25 @@ def resolve_yolo_model(name):
         n = name.replace("\\", "/").lstrip("/")
         cand = os.path.abspath(os.path.join(root, *n.split("/")))
         if not os.path.isfile(cand) and "/" not in n:
-            for sub in YOLO_SUBDIRS:
-                p = os.path.abspath(os.path.join(root, *sub.split("/"), n))
-                if os.path.isfile(p):
-                    cand = p
+            # 只给了模型名（可带/不带扩展名）时，在根目录及 YOLO_SUBDIRS 里查找；无扩展名时优先 .safetensors
+            names_to_try = [n]
+            if not n.lower().endswith(_YOLO_EXTS):
+                names_to_try = [n + ".safetensors", n + ".pt", n]
+            for sub in ("",) + tuple(YOLO_SUBDIRS):
+                for fn in names_to_try:
+                    p = os.path.abspath(os.path.join(root, *sub.split("/"), fn)) if sub else \
+                        os.path.abspath(os.path.join(root, fn))
+                    if os.path.isfile(p):
+                        cand = p
+                        break
+                if cand and os.path.isfile(cand):
                     break
     if not cand or not os.path.isfile(cand):
         raise FileNotFoundError(f"YOLO model not found: {name}")
     if not _in_models_root(cand):
         raise ValueError(f"YOLO model must be inside models directory: {name}")
+    if not cand.lower().endswith(_YOLO_EXTS):
+        raise ValueError(f"unsupported YOLO model format (expected .pt or .safetensors): {name}")
     return cand
 
 
@@ -221,13 +276,111 @@ def clear_caches():
             pass
 
 
+def _load_yolo_safetensors(path):
+    """加载 Element Tile Edit 转换脚本生成的 YOLO safetensors 模型。
+
+    safetensors 不保存 pickle 的模型对象，只存权重张量 + 元数据。这里按元数据里的
+    原始网络 YAML 用当前 ultralytics 重建网络、灌入权重，并补回旧版 checkpoint
+    与新版 ultralytics 之间的结构差异（见下面 SPPF / kpt_shape）。
+    """
+    meta = read_yolo_safetensors_meta(path)
+    if meta is None:
+        raise RuntimeError(
+            f"Not an Element Tile Edit YOLO safetensors file (missing '{_YOLO_ST_FORMAT}' metadata): "
+            f"{os.path.basename(path)} — convert it with tools/convert_yolo_to_safetensors.py")
+    import yaml
+    from safetensors.torch import load_file
+    from ultralytics import YOLO
+
+    try:
+        cfg = json.loads(meta.get("yaml") or "{}")
+    except Exception as e:
+        raise RuntimeError(f"Bad YOLO safetensors metadata (yaml): {e}")
+    if not isinstance(cfg, dict) or not cfg:
+        raise RuntimeError("YOLO safetensors metadata has no architecture yaml")
+    cfg.pop("yaml_file", None)
+    scale = str(cfg.get("scale") or meta.get("scale") or "n") or "n"
+    # ultralytics 从 YAML 文件名里的 scale 字符（如 yolov8n 的 n）决定网络宽度/深度，
+    # 临时文件名必须带上该字符，否则会按默认 scale='l' 建错网络。
+    tmp_dir = tempfile.mkdtemp(prefix="ets_yolo_")
+    try:
+        yp = os.path.join(tmp_dir, f"yolov8{scale}.yaml")
+        with open(yp, "w", encoding="utf-8") as f:
+            yaml.safe_dump(cfg, f, allow_unicode=True)
+        yolo = YOLO(yp)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    model = yolo.model
+    sd = load_file(path)
+    try:
+        model.load_state_dict(sd, strict=True)
+    except Exception as e:
+        raise RuntimeError(f"YOLO safetensors weights do not match architecture: {e}")
+
+    # 保持原权重 dtype（fp16 模型仍按 fp16 推理），与 .pt 结果数值一致
+    dt = str(meta.get("dtype") or "").lower().replace("torch.", "")
+    try:
+        if dt == "float16":
+            model.half()
+        elif dt == "bfloat16":
+            model.bfloat16()
+    except Exception:
+        pass
+
+    # 旧版 YOLOv8 的 SPPF.cv1 带 SiLU；当前 ultralytics 新建网络时 SPPF.cv1 是 Identity。
+    # 旧 .pt 的 pickle 会保留 SiLU，丢掉会让检测框明显偏移，所以按转换时记录的值补回。
+    if str(meta.get("sppf_act") or "").lower() == "silu":
+        for mod in model.modules():
+            if mod.__class__.__name__ == "SPPF" and hasattr(mod, "cv1"):
+                mod.cv1.act = torch.nn.SiLU(inplace=True)
+
+    if meta.get("kpt_shape"):
+        try:
+            model.kpt_shape = [int(v) for v in json.loads(meta["kpt_shape"])]
+        except Exception:
+            pass
+
+    names = {}
+    try:
+        raw_names = json.loads(meta.get("names") or "{}")
+        if isinstance(raw_names, dict):
+            names = {int(k): str(v) for k, v in raw_names.items()}
+    except Exception:
+        names = {}
+    if names:
+        model.names = names
+    task = str(meta.get("task") or getattr(model, "task", "detect") or "detect")
+    model.task = task
+    try:
+        model.eval()
+    except Exception:
+        pass
+    try:
+        yolo.task = task
+        if names:
+            yolo.names = names
+        ov = json.loads(meta.get("overrides") or "{}")
+        if isinstance(ov, dict) and ov:
+            yolo.overrides.update(ov)
+    except Exception:
+        pass
+    return yolo
+
+
 def _get_yolo(path):
     ent = _YOLO_CACHE.get(path)
     if ent is not None:
         _YOLO_CACHE.move_to_end(path)
         return ent
-    from ultralytics import YOLO
-    model = YOLO(path)
+    low = path.lower()
+    if low.endswith(".safetensors"):
+        model = _load_yolo_safetensors(path)
+    elif low.endswith(".pt"):
+        from ultralytics import YOLO
+        model = YOLO(path)
+    else:
+        raise ValueError(f"unsupported YOLO model format (expected .pt or .safetensors): {os.path.basename(path)}")
     _YOLO_CACHE[path] = model
     while len(_YOLO_CACHE) > _YOLO_CACHE_LIMIT:
         _YOLO_CACHE.popitem(last=False)
@@ -254,7 +407,18 @@ _YOLO_CLASSES_CACHE = {}
 
 
 def _read_yolo_names_from_ckpt(path):
-    """不加载完整模型，仅从 .pt checkpoint 里读出 names（类别表）。失败返回 None。"""
+    """不加载完整模型，仅从 .pt/.safetensors 读出 names（类别表）。失败返回 None。"""
+    if path.lower().endswith(".safetensors"):
+        meta = read_yolo_safetensors_meta(path)
+        if not meta:
+            return None
+        try:
+            d = json.loads(meta.get("names") or "{}")
+            if isinstance(d, dict) and d:
+                return {int(k): str(v) for k, v in d.items()}
+        except Exception:
+            pass
+        return None
     ckpt = None
     try:
         try:
