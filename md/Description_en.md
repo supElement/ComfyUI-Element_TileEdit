@@ -88,7 +88,7 @@ Pure geometric splitting + image source intake, no model dependency. At executio
 
 | Mode | Behavior | Notes |
 |---|---|---|
-| `by Manual` | Hand-drawn boxes. Each layer has its own upscale / cols / rows / prompt. | Supports `fill gaps` to auto-tile uncovered areas. |
+| `by Manual` | Hand-drawn boxes. Each layer has its own upscale / cols / rows / prompt. | Supports `fill gaps` to auto-tile uncovered areas; supports YOLO / SAM3.1 auto-detection to create box layers (see "Auto-Detect bbox" below). |
 | `by count` | Split evenly by `unified.columns × unified.rows`. | **Ignores all hand-drawn boxes**. |
 | `by size` | Split by `unified.tile_size`. | **Ignores all hand-drawn boxes**. |
 
@@ -162,6 +162,90 @@ Edge masking is not tied to Qwen Image 2.1: **any model sampled through ComfyUI'
 | `positive prompt` | Positive condition for the current editing target. |
 | `negative prompt` | Negative condition for the current editing target. |
 
+### Auto-Detect bbox (YOLO / SAM3.1, `by Manual` mode only)
+
+In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detection model find objects in the image (faces, hands, people, objects, …) and turn them into box layers. The detection row occupies its own line **above** the `layer prompt / global prompt` row and is hidden in `by count / by size`; with no detector selected the row does not take part in any computation.
+
+```
+[sam3.1 ⇄] [model ▾] [prompt / filter] classes: face  conf 0.5  max 8          [detect]
+[layer prompt] [global prompt]  add ☑                                applies to every tile
+```
+
+| Control | Description |
+|---|---|
+| Dual-state button `yolo` / `sam3.1` | Shows the current backend; click to toggle. Each state keeps its own model / prompt (filter) / conf; in `sam3.1` the prompt input doubles in width (86px → 172px). |
+| Model dropdown | One dropdown reused per state: `— off —` = disable auto detection; YOLO lists every `.pt` under `models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm` grouped by folder; SAM3.1 lists `models/checkpoints` (file name contains `sam3` and ComfyUI-native loadable) plus `models/SAM3`. |
+| Filter / prompt input | YOLO = `class filter` (optional, empty = all classes; placeholder becomes `filter: <first class of the model>`); SAM3.1 = text prompt (required). |
+| `classes: …` | YOLO only: the selected model's class list is fetched automatically (e.g. `classes: face`); truncated when long, hover for the full `id:name` list; shows `classes: ?` if unreadable. |
+| `conf` | Confidence threshold 0–1. YOLO default `0.25`; SAM3.1 default `0.5` (threshold on sigmoid box score). |
+| `max` | SAM3.1 only: max boxes kept per category (1–100, default 8). |
+| `detect` | Always at the far right of the row. Runs detection on the current image right away and creates box layers; disabled when no image is loaded. |
+
+#### The two backends
+
+| Backend | Traits | Input | Good for |
+|---|---|---|---|
+| **YOLO** | Fast (typically 0.02–0.2s); only detects the fixed classes it was trained on | `class filter` (optional) | dedicated bbox models such as `face_yolov8n.pt`, `hand_yolov8n.pt`, or generic COCO models |
+| **SAM3.1** | Open-vocabulary text-prompted detection; more precise and slower (first model load ~10s+, then ~0.3s) | text prompt (required) | any category description, e.g. `face`, `person, hand`, `red car` |
+
+**YOLO mode**
+
+- The model only outputs its own fixed classes (`face_yolov8n.pt` has only `0: face`). `class filter` is a **post-filter** on those classes: comma-separated names or numeric IDs (`face`, `0`, `person, car`); a token matches when the class name is equal / the ID is equal / the name contains the token; multiple tokens are OR-ed.
+- `bbox`, `yolo` and the like are folder names, not class names — using them filters everything out; always check the `classes: …` hint next to the filter box.
+
+**SAM3.1 mode**
+
+- The model lives in `ComfyUI/models/checkpoints` by default (ComfyUI's native location for SAM3.1, e.g. `sam3.1_multiplex_fp16.safetensors`) and must be a ComfyUI-native loadable checkpoint; HF diffusers-style `model.safetensors` is not listed, and a non-native `models/SAM3/sam3/sam3.pt` fails to load.
+- Prompts are comma-separated; `name:N` limits the max detections for that category (e.g. `face:5, hand`); without `:N` the `max` value is used. An empty prompt shows a "required" hint in the status bar when clicking `detect`.
+
+#### Detection result → layers
+
+- Both triggers draw boxes in the preview window and create layers:
+  1. Click `detect`: detects the current image immediately. When `image` is wired to a node exposing an image-file widget (e.g. `LoadImage`) that file is used; with no input wired the UI-uploaded image is used; if the upstream is a generated result without a file yet, run the workflow once to obtain the preview, then click `detect`.
+  2. Run the workflow: the backend runs detection automatically when `mode = manual` and a model is selected; the result comes back via `ui.detections` and the frontend replaces the auto layers and draws the boxes.
+- Each bbox becomes a layer: coordinates snapped to `Div`, minimum size `Div × 2` (same constraints as hand-drawn boxes), color auto-assigned. Auto layers are fully interchangeable with hand-drawn ones — set prompts, per-layer upscale / cols / rows / corner radius, drag, delete; they take part in splitting, upscaling, merging and prompt composition.
+- Auto layers carry `auto: true`, `label` (class name), `score` (confidence), stored in `layout_data` with the layer.
+- **Re-detection only replaces auto layers**: every detection removes all `auto` layers first and appends the new result; hand-drawn layers are always kept.
+- **Edited auto layers become pinned hand-drawn layers**: dragging / resizing an auto box, or editing its positive / negative prompt clears `auto`, so later detections no longer replace it.
+- Changing the upstream image (on the `image` input) clears auto-detect layers.
+- On failure (missing / broken model, empty SAM3.1 prompt, …): the status bar shows `auto detect failed: …`, splitting continues and existing hand-drawn layers are unaffected.
+- Model cache: up to 3 YOLO models and 1 SAM3.1 model; the first detection after switching models reloads (YOLO ~1s, SAM3.1 ~10s+).
+
+#### Status bar hints (troubleshooting zero results)
+
+| Message | Meaning |
+|---|---|
+| `YOLO: 2 box(es) · 0.21s` / `SAM3.1: 1 box(es) · 0.32s` | `detect` succeeded + elapsed; when running the workflow it reads `YOLO: 2 box(es) detected · 0.2s` |
+| `filter "bbox" matched no class — model classes: face` | the filter matches none of the model's classes (common when typing folder names such as `bbox`, `yolo`) |
+| `filter "face": 0 matched — model classes: face` | the filter matched a class but no boxes were left (pick another class or clear the filter) |
+| `YOLO: 0 box(es) — try lower conf · model classes: face` | no filter (or a matching one) yet nothing detected — lower `conf` |
+
+#### Model folders and runtime requirements
+
+| Backend | Scanned folders | Notes |
+|---|---|---|
+| YOLO | `ComfyUI/models/yolo/`, `ComfyUI/models/ultralytics/bbox/`, `ComfyUI/models/ultralytics/segm/` | any ultralytics `.pt`; requires the `ultralytics` package (usually bundled with ComfyUI) |
+| SAM3.1 | `ComfyUI/models/checkpoints/` (default), `ComfyUI/models/SAM3/` | file name must contain `sam3` and be ComfyUI-native loadable; requires native SAM3/SAM3.1 checkpoint support in ComfyUI |
+
+#### State fields and backend API (advanced)
+
+Detection-related fields in `layout_data`:
+
+| Field | Default | Description |
+|---|---|---|
+| `detect_mode` | `"yolo"` | current backend: `"yolo"` / `"sam3"` |
+| `detect_yolo_model` / `detect_sam_model` | `""` | selected model (relative to `models`, e.g. `yolo/face_yolov8n.pt`, `checkpoints/sam3.1_multiplex_fp16.safetensors`); empty = off |
+| `detect_filter` | `""` | YOLO class filter |
+| `detect_prompt` | `""` | SAM3.1 text prompt |
+| `detect_yolo_conf` / `detect_sam_conf` | `0.25` / `0.5` | confidence thresholds |
+| `detect_max` | `8` | SAM3.1 max detections per category |
+| layer fields `auto` / `label` / `score` | — | auto-detect layer flag, class name, confidence |
+
+- `GET /element_tile_edit/models` → `{ "yolo": [{value,label,group}], "sam3": [{value,label,group}] }`
+- `GET /element_tile_edit/yolo_classes?model=<value>` → `{ "model": "...", "classes": [{id,name}] }`
+- `POST /element_tile_edit/detect`, body `{ "mode": "yolo"|"sam3", "model": "...", "prompt": "...", "conf": 0.25, "max_det": 8, "image": {"filename","subfolder","type"} }` → `{ boxes:[{x,y,w,h,score,label}], image_size:[w,h], elapsed, mode, detector, classes:[{id,name}], raw_count, filter_applied }`; failures return 500 `{ "error": "..." }`. `boxes` are in source-image pixel coordinates (`x,y` = top-left, `w,h` = width/height).
+- `ui.detections` returned when running the workflow: success `{ok:true, mode, model, prompt, classes, layers, count, raw_count, elapsed, image_size}`, failure `{ok:false, mode, model, error}`; `raw_count` is the number of boxes before filtering.
+
 ### UI Canvas Interactions
 
 | Action | Effect |
@@ -179,6 +263,7 @@ Edge masking is not tied to Qwen Image 2.1: **any model sampled through ComfyUI'
 - State is written to both the `layout_data` widget and `localStorage` (with **workflow fingerprint**).
 - Reopening the same workflow auto-restores. Different workflows don't cross-contaminate.
 - At execution, the backend **fully recomputes**; stale front-end state won't pollute results.
+- Auto-detect settings (toggle state, selected models, filter / prompt, `conf` / `max`) and auto-layer `auto / label / score` are persisted in `layout_data` and `localStorage` as well.
 
 ### Prompt Composition Rules
 

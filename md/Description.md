@@ -87,7 +87,7 @@
 
 | 模式 | 行为 | 备注 |
 |---|---|---|
-| `by Manual` | 手画框。每层可调 upscale / cols / rows / prompt。 | 支持 `fill gaps` 自动补框外区域。 |
+| `by Manual` | 手画框。每层可调 upscale / cols / rows / prompt。 | 支持 `fill gaps` 自动补框外区域；支持 YOLO / SAM3.1 自动检测生成框图层（见下方"自动检测 bbox"）。 |
 | `by count` | 按 `unified.columns × unified.rows` 均匀切。 | **忽略所有手画框**。 |
 | `by size` | 按 `unified.tile_size` 摊分块。 | **忽略所有手画框**。 |
 
@@ -160,6 +160,90 @@
 | `positive prompt` | 当前编辑目标的正条件。 |
 | `negative prompt` | 当前编辑目标的负条件。 |
 
+### 自动检测 bbox（YOLO / SAM3.1，仅 `by Manual` 模式）
+
+`by Manual` 模式下，除了 `Ctrl + 拖拽` 手动画框，还可以用检测模型自动找出画面中的目标（人脸、手、人物、物体等）并生成框图层。检测控件组独占一行，位于 `layer prompt / global prompt` 行**上方**，切到 `by count / by size` 时整组隐藏；不选模型时该行不参与任何计算。
+
+```
+[sam3.1 ⇄] [模型下拉 ▾] [提示词 / 过滤框] classes: face  conf 0.5  max 8          [detect]
+[layer prompt] [global prompt]  add ☑                                applies to every tile
+```
+
+| 控件 | 说明 |
+|---|---|
+| 双态按钮 `yolo` / `sam3.1` | 显示当前检测后端，点击在两种状态间切换。两种状态各自保存「模型 / 提示词（过滤）/ conf」，互不影响；切到 `sam3.1` 时提示词输入框自动加宽一倍（86px → 172px）。 |
+| 模型下拉 | 一个下拉按状态复用选项：`— off —` = 关闭自动检测；YOLO 状态按目录分组列出 `models/yolo`、`models/ultralytics/bbox`、`models/ultralytics/segm` 下全部 `.pt`；SAM3.1 状态列出 `models/checkpoints`（文件名含 `sam3` 且为 ComfyUI 原生可加载格式）与 `models/SAM3`。 |
+| 过滤 / 提示词输入框 | YOLO 状态 = `class filter`（可选，留空 = 全部类别；占位符会变成 `filter: 模型第一个类别名`）；SAM3.1 状态 = 文本提示（必填）。 |
+| `classes: …` | 仅 YOLO 状态显示：选中模型后自动读取该模型的类别表（如 `classes: face`），类别多时省略号截断，鼠标悬停可看完整 `id:name` 列表；读取失败显示 `classes: ?`。 |
+| `conf` | 置信度阈值 0–1。YOLO 默认 `0.25`；SAM3.1 默认 `0.5`（框得分 sigmoid 后的阈值）。 |
+| `max` | 仅 SAM3.1 状态显示：每个类别最多保留的框数（1–100，默认 8）。 |
+| `detect` | 固定在该行最右侧。立即对当前图像检测一次并生成框图层；没有加载图像时为禁用。 |
+
+#### 两种检测后端
+
+| 后端 | 特点 | 输入 | 适用 |
+|---|---|---|---|
+| **YOLO** | 速度快（典型 0.02–0.2s），只能检出模型训练过的固定类别 | `class filter`（可选） | `face_yolov8n.pt`、`hand_yolov8n.pt` 等专用 bbox 模型，或 COCO 通用模型 |
+| **SAM3.1** | 文本提示的开放词汇检测，更精确、更慢（首次加载模型约 10s+，之后约 0.3s） | 文本提示（必填） | 任意类别描述，如 `face`、`person, hand`、`red car` |
+
+**YOLO 模式**
+
+- 模型只输出它训练时定义的类别（`face_yolov8n.pt` 只有 `0: face`）。`class filter` 是对这些类别的**后置过滤**：逗号分隔，可以写类别名或数字 ID（如 `face`、`0`、`person, car`），匹配规则为「类别名完全相同 / ID 相同 / 名称包含」，多个词之间是「或」的关系。
+- `bbox`、`yolo` 这类是模型目录名，不是任何模型的类别名，填进去会过滤掉全部结果——以过滤框右侧的 `classes: …` 显示为准。
+
+**SAM3.1 模式**
+
+- 模型默认放在 `ComfyUI/models/checkpoints`（ComfyUI 原生给 SAM3.1 的默认位置，如 `sam3.1_multiplex_fp16.safetensors`）；必须是 ComfyUI 原生可加载的 checkpoint 格式，HF diffusers 格式的 `model.safetensors` 不会被列出，非原生格式的 `models/SAM3/sam3/sam3.pt` 加载会报错。
+- 提示词逗号分隔多个目标，可写 `名称:数量` 限定该类别的检测上限，例如 `face:5, hand`；不写数量时按 `max` 值。提示词为空时点 `detect` 会在状态栏提示必填。
+
+#### 检测结果 → 图层
+
+- 两种触发方式，都会把检测框画到预览窗口并生成图层：
+  1. 点 `detect`：立即检测当前图像。`image` 输入口接了 `LoadImage` 等带图像文件 widget 的节点时直接取该文件；未接输入口时用 UI 上传的图；若上游是生成结果（还没有对应文件），需先运行一次工作流拿到预览图后再点 `detect`。
+  2. 运行工作流：后端在 `mode = manual` 且选了模型时自动检测，结果随 `ui.detections` 回传，前端自动替换自动层并绘制框。
+- 每个检测框转为一个图层：坐标按 `Div` 吸附、最小尺寸 `Div × 2`（与手绘框同一套约束），颜色自动分配。自动层与手绘层完全同构——可以直接写图层提示词、设独立 upscale / cols / rows / 圆角、拖动、删除，同样参与分块、放大、合并与提示词合成。
+- 自动层带 `auto: true`、`label`（类别名）、`score`（置信度）字段，随图层写入 `layout_data`。
+- **再次检测只替换自动层**：每次检测先移除全部 `auto` 层再加入新结果，手绘层一律保留。
+- **自动层被手动改过就固定为手绘层**：拖动 / 缩放自动框，或修改该层的正 / 负提示词后，`auto` 标记清除，之后重新检测不再替换它。
+- 上游图像变化（`image` 输入换图）时，自动检测层会被清空。
+- 检测失败（模型文件缺失、损坏、SAM3.1 提示词为空等）：状态栏显示 `auto detect failed: …`，分块继续执行，已有手绘层不受影响。
+- 模型缓存：YOLO 最多保留 3 个模型、SAM3.1 保留 1 个；切换模型后首次检测会重新加载（YOLO 约 1s，SAM3.1 约 10s+）。
+
+#### 状态栏提示（0 结果排错）
+
+| 提示 | 含义 |
+|---|---|
+| `YOLO: 2 box(es) · 0.21s` / `SAM3.1: 1 box(es) · 0.32s` | `detect` 成功及耗时；运行工作流时是 `YOLO: 2 box(es) detected · 0.2s` |
+| `filter "bbox" matched no class — model classes: face` | 过滤词和该模型的类别完全不匹配（`bbox`、`yolo` 等目录名常触发） |
+| `filter "face": 0 matched — model classes: face` | 过滤词有命中，但没有框留下来（换类别或清空过滤） |
+| `YOLO: 0 box(es) — try lower conf · model classes: face` | 没加过滤（或过滤有命中）但没检出框，可降低 `conf` |
+
+#### 模型放置与运行环境
+
+| 检测后端 | 扫描目录 | 说明 |
+|---|---|---|
+| YOLO | `ComfyUI/models/yolo/`、`ComfyUI/models/ultralytics/bbox/`、`ComfyUI/models/ultralytics/segm/` | 任意 ultralytics `.pt`；需要 `ultralytics` 包（ComfyUI 环境通常已含） |
+| SAM3.1 | `ComfyUI/models/checkpoints/`（默认）、`ComfyUI/models/SAM3/` | 文件名需含 `sam3`，且为 ComfyUI 原生可加载格式；需要 ComfyUI 原生支持 SAM3/SAM3.1 checkpoint |
+
+#### 状态字段与后端接口（进阶）
+
+`layout_data` 中与自动检测相关的字段：
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `detect_mode` | `"yolo"` | 当前后端：`"yolo"` / `"sam3"` |
+| `detect_yolo_model` / `detect_sam_model` | `""` | 选中的模型（相对 `models` 目录，如 `yolo/face_yolov8n.pt`、`checkpoints/sam3.1_multiplex_fp16.safetensors`）；空 = 关闭 |
+| `detect_filter` | `""` | YOLO class filter |
+| `detect_prompt` | `""` | SAM3.1 文本提示 |
+| `detect_yolo_conf` / `detect_sam_conf` | `0.25` / `0.5` | 置信度阈值 |
+| `detect_max` | `8` | SAM3.1 每类最多检测数 |
+| 图层字段 `auto` / `label` / `score` | — | 自动检测层标记、类别名、置信度 |
+
+- `GET /element_tile_edit/models` → `{ "yolo": [{value,label,group}], "sam3": [{value,label,group}] }`
+- `GET /element_tile_edit/yolo_classes?model=<value>` → `{ "model": "...", "classes": [{id,name}] }`
+- `POST /element_tile_edit/detect`，body `{ "mode": "yolo"|"sam3", "model": "...", "prompt": "...", "conf": 0.25, "max_det": 8, "image": {"filename","subfolder","type"} }` → `{ boxes:[{x,y,w,h,score,label}], image_size:[w,h], elapsed, mode, detector, classes:[{id,name}], raw_count, filter_applied }`；失败返回 500 `{ "error": "..." }`。`boxes` 为源图像素坐标（`x,y` 左上角，`w,h` 宽高）。
+- 运行工作流时回传的 `ui.detections`：成功 `{ok:true, mode, model, prompt, classes, layers, count, raw_count, elapsed, image_size}`，失败 `{ok:false, mode, model, error}`；其中 `raw_count` 为过滤前检出数。
+
 ### UI 画布交互
 
 | 操作 | 效果 |
@@ -177,6 +261,7 @@
 - 状态同时写入 `layout_data` widget 和 `localStorage`（带**工作流指纹**）。
 - 同一个工作流重开会自动恢复。不同工作流之间不会串。
 - 执行时后端**全量重算**，前端状态陈旧不会污染结果。
+- 自动检测的开关状态、所选模型、过滤词 / 提示词、`conf` / `max` 及自动检测层的 `auto / label / score` 也一并保存在 `layout_data` 与 `localStorage` 中。
 
 ### 提示词合成规则
 
