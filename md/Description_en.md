@@ -164,6 +164,10 @@ Edge masking is not tied to Qwen Image 2.1: **any model sampled through ComfyUI'
 
 ### Auto-Detect bbox (YOLO / SAM3.1, `by Manual` mode only)
 
+<img width="926" height="1053" alt="image" src="https://github.com/user-attachments/assets/496971fb-fc51-4add-b3aa-3ba8c626d964" />
+
+<img width="924" height="1053" alt="image" src="https://github.com/user-attachments/assets/33fbcb66-6886-428c-b3ad-de93d47dab43" />
+
 In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detection model find objects in the image (faces, hands, people, objects, …) and turn them into box layers. The detection row occupies its own line **above** the `layer prompt / global prompt` row and is hidden in `by count / by size`; with no detector selected the row does not take part in any computation.
 
 ```
