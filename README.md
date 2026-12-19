@@ -17,7 +17,11 @@
 ✨ 分块控制与局部精修：用空间分块替代 Mask。
 手动分割模式（by Manual）提供了真正的“分块级语义隔离”与像素级控制力。例如：你可以精准框选“白衬衫”所在的图层，并在对应 Layer 的 Prompt 中仅输入“改成蓝衬衫”。未被框选的背景、头发、桌子等会自动划入 Gap fill（补块） 区域，不接收该指令（或仅接收基础的全局画质增强指令），从而完美保持原状。
 > 操作方式：CTRL + 左键拖动 添加分块。
+> 
 > 独立放大：每个手动分割的图层均可单独设置放大尺寸，让核心编辑区域获得更高的分辨率与细节表现。
+> 
+> 自动识别目标框（by Manual 模式）：除了手动画框，还可以用 YOLO（速度快，如 face_yolov8n）或 SAM3.1（文本提示，更精确）自动检测画面中的目标，检测出的 bbox 直接转为图层并显示在预览窗口，后续提示词 / 分块 / 放大 / 合并流程与手画框完全一致。模型分别放在 `ComfyUI/models/yolo`（或 `models/ultralytics/bbox`、`models/ultralytics/segm`）与 `ComfyUI/models/checkpoints`。
+> 
 > ⚠️ 使用 Krea2 模型编辑需要搭配 [krea2_identity_edit](https://huggingface.co/conradlocke/krea2-identity-edit/tree/main) lora。
 > ⚠️ 使用 Moss 模型编辑需要搭配 [Moss-Image-Edit](https://huggingface.co/chinoll/Moss-Image-Edit/tree/main) lora。
 ---
