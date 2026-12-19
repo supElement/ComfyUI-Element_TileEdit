@@ -20,7 +20,7 @@ The manual split mode (by Manual) provides true "tile-level semantic isolation" 
 > 
 > Independent Upscaling: Each manually split layer can have its own upscaling size, allowing the core editing area to achieve higher resolution and detail expression.
 > 
-> Automatic Target Box Recognition (by Manual mode): In addition to freehand drawing, you can use YOLO (fast, such as face_yolov8n) or SAM3.1 (text prompts, more precise) to automatically detect targets in the image. The detected bbox is directly converted into a layer and displayed in the preview window. The subsequent prompt / tile / upscale / merge process is identical to freehand drawing. Models are placed in `ComfyUI/models/yolo` (or `models/ultralytics/bbox`, `models/ultralytics/segm`) and `ComfyUI/models/checkpoints`.
+> Automatic Target Box Recognition (by Manual mode): In addition to freehand drawing, you can use YOLO (fast, such as face_yolov8n) or SAM3.1 (text prompts, more precise) to automatically detect targets in the image. The detected bbox is directly converted into a layer and displayed in the preview window. The subsequent prompt / tile / upscale / merge process is completely consistent with freehand drawing. Models are placed in `ComfyUI/models/yolo` (or `models/ultralytics/bbox`, `models/ultralytics/segm`) and `ComfyUI/models/checkpoints`.
 > 
 > ⚠️ Editing with Krea2 models requires pairing with [krea2_identity_edit](https://huggingface.co/conradlocke/krea2-identity-edit/tree/main) lora.
 > ⚠️ Editing with Moss models requires pairing with [Moss-Image-Edit](https://huggingface.co/chinoll/Moss-Image-Edit/tree/main) lora.
@@ -65,12 +65,12 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
 > 
 > Krea2's in-context path requires running the full DiT forward, with token sequences being `text + source + target` three segments concatenated, attention costs higher than the original long.
 > 
-> As the number of tokens in a tile increases, attention costs grow **quadratically**, so automatic tile size is limited to 1024–1536. The training resolution limit of identity-edit LoRA is about 2MP, and tiles should not exceed 2MP (1536²≈2.36MP is already over the limit, 1408²≈1.98MP is close to the limit).
+> As the number of tokens in a tile increases, attention costs grow **quadratically**, so automatic tile sizes are limited to 1024–1536. The training resolution limit of identity-edit LoRA is about 2MP, and tiles should not exceed 2MP (1536²≈2.36MP is already over the limit, 1408²≈1.98MP is close to the limit).
 
 #### 3. Does not guarantee correctness for unadapted models
 
 > The adapted families are: Krea 2 (identity-edit), MiniMax-H3-Image, MiniMax-H3-Video (split node), p-h3-image, Qwen Image 2.1, Qwen Edit 2509/2511, FLUX.2 Klein, FLUX.3 Klein, MOSS-Image, and general models supporting reference_latents. Other models (Qwen-Image-2512, SDXL series, ordinary Flux t2i, etc.) will degrade into normal tiled img2img.
-> Adaptable models only need to select `model_type` (auto = auto-identify) in **Element Strength Schedule** once, Encode will read the same selection as MODEL; without Schedule, Encode automatically identifies. Krea2's identity-edit needs to enable reference_mode, and its in-context forward needs to adapt parts that synchronize with the upstream internal layout.
+> Adaptable models only need to select `model_type` (auto = auto-identify) once in **Element Strength Schedule**, Encode will read the same selection as MODEL; without Schedule, Encode automatically identifies. Krea2's identity-edit needs to enable reference_mode, and its in-context forward needs to adapt parts that synchronize with the upstream internal layout.
 ## Recommended Denoising Values and Combinations
 
 | Model | Recommended Denoising Value | Reference Injection Method | Consistency | Description |
@@ -94,11 +94,11 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
 > 
 > Model combination strategy: Recommend using base or raw non-distilled models, paired with turbo lora (weight about 0.8, adjust according to specific model). This balances high-quality detail restoration of the base model with generation speed of the distilled model, and effectively avoids high-frequency artifacts (dirty spots) when directly using pure turbo models, which are prone to amplification.
 
-> Reference strength curve (reference_strength): Recommend using an "early high, late low" tail-off curve. For example, when total steps are 4, you can set 1.0, 1.0, 0.9, 0.8. Since turbo models have very few steps, the impact of each step on the result is significant, recommend keeping the reference strength above 0.7 throughout (otherwise it's prone to image drift); if feature drift occurs in actual use, you can directly flatten the curve to all 1.0.
+> Reference strength curve (reference_strength): Recommend using an "early high, late low" tail relaxation curve. For example, when total steps are 4, you can set 1.0, 1.0, 0.9, 0.8. Since turbo models have very few steps, the impact of each step on the result is significant, it is recommended that the reference strength not be below 0.7 throughout (otherwise it is prone to image drift); if feature drift occurs in actual use, the curve can be directly flattened to all 1.0.
 > 
-> Krea2 model tuning (when using Krea2 identity-edit mode in integrated nodes, `reference_mode` needs to be enabled): Recommend leaving negative_prompt completely empty. This is because krea2's identity-edit unconditional distribution during training is "same image + empty text", leaving it empty aligns perfectly with the training distribution; and when cfg=1.0, the node can also save negative prompt encoding time.
+> Krea2 model tuning (when using Krea2 identity-edit mode in integrated nodes, `reference_mode` needs to be enabled): It is recommended to leave negative_prompt completely empty. This is because krea2's identity-edit unconditional distribution during training is "same image + empty text", leaving it empty aligns perfectly with the training distribution; and when cfg=1.0, the node can also save negative prompt encoding time.
 
-#### The above test quantity is limited, there are biases and subjective factors, and parameters still need to be adjusted according to different situations. Of course, you can also improve results by using enhanced LoRA or fine-tuned models, but this is not within the scope of testing.  
+#### The above test quantity is limited, there are biases and subjective factors, and parameters still need to be adjusted according to different situations. Of course, you can also improve results by using enhanced lora or fine-tuned models, but this is not within the scope of testing.  
 ---
 
 ## Global Prompt (Non by manual mode)
@@ -117,11 +117,12 @@ Neighbor context (only for integrated nodes): Already generated adjacent tiles w
   - (Cool blue ambient light, warm orange rim light, cinematic tone, photorealistic)
 
 ### ❌ Should Not Write
-  - Specific object, character, or scene names (e.g., woman at a computer, glasses, monitor, coffee cup).
-  - Unless you can be sure the prompt describes object elements that apply to every block in the image.
+  - Specific object, character, or scene nouns (e.g., woman at a computer, glasses, monitor, coffee cup).
+  - Unless you can be sure that the prompt describes object elements that apply to every block in the image.
 
 ### 💡 Recommended Template
   - sharpen and refine, preserve identity and structure, {global tone/lighting/style}, {quality terms}
+---
 ## 📦 Installation
 
 ### Method 1: Manual Installation
@@ -144,10 +145,10 @@ Dependencies are the ComfyUI itself, no additional installations required.
 | **Element Tile Info** | Expands Split's `tile_info` into `split_images / tile_masks / prompt / negative_prompt / grid / original_image` six ports, no parameters |
 | **Element Tile Encode** | Encodes each image / prompt into per-tile LATENT + CONDITIONING, sampling delegated to ComfyUI native KSampler |
 | **Element Tile Merge** | Merges the list of per-tile decoded IMAGEs using the same low-frequency/high-frequency separation + feathering weight, optional per-tile color matching |
-| **Element Krea2 In-Context Patch** | Model patch: Allows Krea2 to consume reference latent attached to conditioning with identity-edit in-context layout |
-| **Element Strength Schedule** | Model patch: Attaches progressive reference_strength scheduling to the model, for ElementTileSplit + native KSampler workflows to use, KSampler's model input must connect to this node's output. The integrated node includes the same scheduling and ignores upstream attachments, single-node workflows directly use its built-in parameters. The i-th value affects the i-th sampling step (starting from 0); repeats the last value if fewer than steps, truncates if more; a single value = constant. 1.0 = full reference; 0 = no reference for this step; pure 0/1 list uses single forward calculation, non-integer values for steps ≠1 use double forward. Lower parameter settings increase drift, to ensure consistency, set higher values for the first few steps, recommend setting 1 for the first few steps and gradually lowering for the latter steps based on the model used, this is more beneficial for flaw repair. Invalid for non-image editing models like sdxl, Qwen image 2512, etc. |
+| **Element Krea2 In-Context Patch** | Model patch: Let Krea2 consume reference latent attached to conditioning with identity-edit in-context layout |
+| **Element Strength Schedule** | Model patch: Hangs the progressive reference_strength schedule to the model, for ElementTileSplit + native KSampler workflows to use, KSampler's model input must connect to this node's output. The integrated node has the same scheduler built-in and ignores upstream mounting, single-node workflow directly uses its built-in parameters. The i-th value affects the i-th sampling step (starting from 0); less than steps repeats the last value, more than truncates; single value = constant. 1.0 = full reference; 0 = no reference for this step; pure 0/1 list uses single forward, non-1 values use double forward. Lower parameter settings lead to more drift, to ensure consistency, set the first few steps higher, recommend setting the first few steps to 1, and gradually lower the later steps based on the model used, which is more beneficial for flaw repair. Invalid for non-image editing models, such as sdxl, Qwen image 2512, etc. |
 
-## Detailed Parameter Explanation: [Chinese](md/Description.md) | [English](md/Description_en.md)
+## Detailed Parameter Description: [Chinese](md/Description.md) | [English](md/Description_en.md)
 
 ---
 
@@ -155,50 +156,50 @@ Dependencies are the ComfyUI itself, no additional installations required.
 
 **How to use?**  
 - Workflows are provided in the workflow folder.
-- The ElementTiledUpscale_Qwenimage2.1_Split_UseGenerateText.json workflow demonstrates how to use ComfyUI's built-in Generate Text node to automatically expand and refine short prompts. However, since it requires running a local LLM, it significantly increases generation time.
+- The ElementTiledUpscale_Qwenimage2.1_Split_UseGenerateText.json workflow demonstrates how to use ComfyUI's built-in Generate Text node to automatically expand and refine short prompts. However, since it requires running a local LLM, it will significantly increase generation time.
 
 **How to split manually?**
 
-- Must use the Element Tile Split node's by manual mode, hold CTRL + left mouse button on the canvas, drag to add splits, can add consecutively.
+- Must use the Element Tile Split node's by manual mode, hold down CTRL + left mouse button on the canvas, drag to add splits, can add consecutively.
 - Each added split will add a corresponding layer in the right panel, each layer can set a prompt separately in the layer prompt below.
-- Drag layers with the mouse to adjust layer order, merge node will merge the top layer last, so ensure the top layer is fully visible when multiple manual splits overlap.
+- Drag layers with the mouse to adjust layer order, merge node will merge the top layer last when merging, so ensure the top layer is fully visible when multiple manual splits overlap.
 - Independent corner rounding: After selecting a layer, drag the cyan dots on the four corners to independently adjust the corner radius. Background padding will automatically fit the outer contour of the rounded corners.
 - Can delete splits (layers) that are not needed by pressing delete, or click the delete button on the corresponding layer to delete splits.
 
 **Does the input image need to be divisible by div?**  
-- No. The split canvas only aligns `div` internally upwards, the extra edges are absorbed by padding blocks moving inward, crop still comes entirely from real pixels; Merge output size matches the original image size exactly.
-- A single block will be padded with edge pixels to the canvas size for generation, then cropped back after merging; `div` always constrains the resolution of each block generated, does not change output size.
+- No. The split canvas only aligns `div` internally upwards, the extra edges are absorbed by padding blocks moving inward, crop still comes from real pixels; Merge output size matches the original image size exactly.
+- The single block will be padded with edge pixels to the canvas size for generation, then cropped back after merging; `div` always constrains the resolution of each block generated, does not change the output size.
 
-**Insufficient VRAM?**  
-- Reduce tile_size (more splits, smaller blocks). Edit 2509/2511 can additionally reduce grounding_px; Qwen 2.1's grounding_px does not participate in calculations, only tile_size can be reduced.
+**Not enough VRAM?**  
+- Reduce tile_size (more splits, smaller blocks). Edit 2509/2511 can additionally reduce grounding_px; Qwen 2.1's grounding_px does not participate in calculations, can only reduce tile_size.
 
-**Position shift after MiniMax-H3-Image upscaling?**  
-- MiniMax-H3-Image is not suitable for processing images with low block resolution. Solution: Increase the block generation resolution to around 4MP.
+**MiniMax-H3-Image position shift after upscaling?**  
+- MiniMax-H3-Image is not suitable for handling images with low split resolution. Solution: Increase the resolution of each block generated to around 4MP.
 
 **Can SDXL and other normal models be used?**  
-- Yes. The node automatically degrades to a normal split img2img, reference latent is ignored by the model, detail intensity is controlled by denoise (start with 0.2 – 0.5).
+- Yes. The node automatically degrades to a normal split img2img, reference latent is ignored by the model, detail strength is controlled by denoise (start with 0.2 – 0.5).
 
 **Do I need to connect the Patch node when using Krea 2 with a single node?**  
-- `reference_mode` is on, no connection needed (internal self-built mechanism, connections will be automatically ignored); off (conditioning path) **must** be connected, otherwise reference is silently discarded by core. See Patch node explanation above.
+- `reference_mode` is on, no need (internal self-built mechanism, if connected it will be automatically ignored); off (conditioning path) **must** connect, otherwise the reference is silently discarded by core. See the Patch node description above for details.
 
 **How to reduce color bias and distortion during redraw/editing**  
-- Use the split node, enable the split node's enable mask option (no need to draw mask manually), the model will reference locked areas (mask = 0) to redraw unlocked areas (mask = 1), giving the model more reference to the original area, increase overlap value, adjust lock and feather parameters, to understand the relationship between these parameters, see Detailed Parameter Explanation.
+- Use the split node, enable the split node's enable mask option (no need to draw a mask manually), the model will reference the locked area (mask = 0), redraw the unlocked area (mask = 1), giving the model more reference to the original area, increase overlap value, adjust lock and feather parameters, to understand the relationship between these parameters, see Detailed Parameter Description.
 
 ---
 
 ## Third-party Models and Licenses
 
 - This extension's own code is under [Apache-2.0](LICENSE).
-- Models used for automatic detection (YOLO / SAM3.1) **are not distributed with this extension**, prepared by the user, each following its source license:
-  - **ultralytics** (YOLO inference library, `detect.py` imported on-demand at runtime): AGPL-3.0; if use is required without AGPL-3.0 open-source, need to obtain an Enterprise License from Ultralytics (their official stance: models based on YOLO code / weights trained or fine-tuned are by default subject to AGPL-3.0 or enterprise license constraints).
-  - **YOLO weights** (`models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm` under `.pt`, e.g., `face_yolov8n.pt`, `hand_yolov8n.pt`): Mostly YOLOv8 derivative models, follow the model author's license (some authors have not explicitly stated), do not assume Apache-2.0 by default.
-  - **SAM 3.1 checkpoint** (default `models/checkpoints`, e.g., `sam3.1_multiplex_fp16.safetensors`): Follows Meta SAM License (custom protocol, not Apache-2.0; allows free commercial use but includes restrictions for military, nuclear, ITAR, reverse engineering, etc., checkpoint is a gated resource requiring agreement to terms before download; SAM 1 / SAM 2 are Apache-2.0).
+- Models used for automatic detection (YOLO / SAM3.1) **are not distributed with this extension**, prepared by the user, each follows its source license:
+  - **ultralytics** (YOLO inference library, `detect.py` imported on-demand at runtime): AGPL-3.0; if you need to use it without AGPL-3.0 open-source, you need to obtain an Enterprise License from Ultralytics (their official statement: models derived from YOLO code / weights training or fine-tuning are also subject to AGPL-3.0 or enterprise authorization constraints).
+  - **YOLO weights** (`models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm` under `.pt`, `.safetensors`, such as `face_yolov8n.pt`, `hand_yolov8n.pt`): mostly YOLOv8 derivative models, please follow the model author's license (some authors have not explicitly stated), do not assume it as Apache-2.0. Converting to `.safetensors` only changes the storage format, does not change the original model's license.
+  - **SAM 3.1 checkpoint** (default `models/checkpoints`, such as `sam3.1_multiplex_fp16.safetensors`): follows the Meta SAM License (custom protocol, not Apache-2.0; allows free commercial use but includes restrictions on military, nuclear, ITAR, reverse engineering, etc., checkpoints are gated resources requiring agreement to terms; SAM 1 / SAM 2 are Apache-2.0).
 - ComfyUI itself is under GPL-3.0.
-- This is only a license information notice, does not constitute legal advice; please verify the actual license terms of the model files and dependencies used.
+- The above is only a license information notice, does not constitute legal advice; please check the actual license terms of the model files and dependencies before external distribution or commercial use.
 ## About Sponsorship
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/supElement)
 
 **⚠️ Note:**  
 Whether you choose to sponsor or not, it will have no impact on the features or user experience provided by my plugin. All content will remain free and open-source.  
-**Please only consider sponsoring if you genuinely find these tools helpful to you, or if you have gained benefits from using them.**
+**Please only consider sponsoring if you genuinely find these tools helpful, or if you have gained benefits from using them.**
