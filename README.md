@@ -199,7 +199,7 @@
   - **YOLO 权重**（`models/yolo`、`models/ultralytics/bbox`、`models/ultralytics/segm` 下的 `.pt`，如 `face_yolov8n.pt`、`hand_yolov8n.pt`）：多为 YOLOv8 系衍生模型，请遵循模型作者的许可（部分作者未明确声明），不要默认视为 Apache-2.0。
   - **SAM 3.1 checkpoint**（默认 `models/checkpoints`，如 `sam3.1_multiplex_fp16.safetensors`）：遵循 Meta SAM License（自定义协议，非 Apache-2.0；允许免费商用但含军事、核、ITAR、逆向工程等使用限制，checkpoint 为需同意条款后下载的 gated 资源；SAM 1 / SAM 2 才是 Apache-2.0）。
 - ComfyUI 本体采用 GPL-3.0。
-- 以上仅为许可证信息提示，不构成法律意见；对外分发或商用前请自行核对实际使用的模型文件与依赖的许可条款。
+- 以上仅为许可证信息提示，不构成法律意见；请自行核对实际使用的模型文件与依赖的许可条款。
 
 ---
 
