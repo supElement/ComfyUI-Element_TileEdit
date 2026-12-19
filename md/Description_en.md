@@ -171,7 +171,7 @@ Edge masking is not tied to Qwen Image 2.1: **any model sampled through ComfyUI'
 In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detection model find objects in the image (faces, hands, people, objects, …) and turn them into box layers. The detection row occupies its own line **above** the `layer prompt / global prompt` row and is hidden in `by count / by size`; with no detector selected the row does not take part in any computation.
 
 ```
-[sam3.1 ⇄] [model ▾] [prompt / filter] classes: face  conf 0.5  max 8          [detect]
+[sam3.1 ⇄] [model ▾] [prompt / filter] classes: face  conf 0.5  max 8    lock ☑ [detect]
 [layer prompt] [global prompt]  add ☑                                applies to every tile
 ```
 
@@ -183,6 +183,7 @@ In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detec
 | `classes: …` | YOLO only: the selected model's class list is fetched automatically (e.g. `classes: face`); truncated when long, hover for the full `id:name` list; shows `classes: ?` if unreadable. |
 | `conf` | Confidence threshold 0–1. YOLO default `0.25`; SAM3.1 default `0.5` (threshold on sigmoid box score). |
 | `max` | SAM3.1 only: max boxes kept per category (1–100, default 8). |
+| `lock` | Checkbox left of `detect`, checked by default. **ON** (previous behavior): every workflow run re-runs detection with the selected model and replaces the auto-detect layers (hand-drawn layers are kept). **OFF**: workflow run does not force detection and uses the layers currently on the canvas — boxes you deleted / adjusted are kept; the `detect` button still triggers detection manually. |
 | `detect` | Always at the far right of the row. Runs detection on the current image right away and creates box layers; disabled when no image is loaded. |
 
 #### The two backends
@@ -206,7 +207,8 @@ In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detec
 
 - Both triggers draw boxes in the preview window and create layers:
   1. Click `detect`: detects the current image immediately. When `image` is wired to a node exposing an image-file widget (e.g. `LoadImage`) that file is used; with no input wired the UI-uploaded image is used; if the upstream is a generated result without a file yet, run the workflow once to obtain the preview, then click `detect`.
-  2. Run the workflow: the backend runs detection automatically when `mode = manual` and a model is selected; the result comes back via `ui.detections` and the frontend replaces the auto layers and draws the boxes.
+  2. Run the workflow: the backend runs detection automatically when `mode = manual`, a model is selected and `lock` is checked; the result comes back via `ui.detections` and the frontend replaces the auto layers and draws the boxes.
+- **With `lock` unchecked, running the workflow does not re-detect**: the backend splits using the existing layers in `layout_data` as-is — auto-detect boxes you deleted, moved or resized stay exactly as they are (ideal for "detect first, curate boxes, then generate"); no `ui.detections` is returned and the frontend layers are untouched.
 - Each bbox becomes a layer: coordinates snapped to `Div`, minimum size `Div × 2` (same constraints as hand-drawn boxes), color auto-assigned. Auto layers are fully interchangeable with hand-drawn ones — set prompts, per-layer upscale / cols / rows / corner radius, drag, delete; they take part in splitting, upscaling, merging and prompt composition.
 - Auto layers carry `auto: true`, `label` (class name), `score` (confidence), stored in `layout_data` with the layer.
 - **Re-detection only replaces auto layers**: every detection removes all `auto` layers first and appends the new result; hand-drawn layers are always kept.
@@ -243,6 +245,7 @@ Detection-related fields in `layout_data`:
 | `detect_prompt` | `""` | SAM3.1 text prompt |
 | `detect_yolo_conf` / `detect_sam_conf` | `0.25` / `0.5` | confidence thresholds |
 | `detect_max` | `8` | SAM3.1 max detections per category |
+| `detect_lock` | `true` | force re-detection on workflow run: `true` = detect every run and replace auto layers (previous behavior); `false` = use the boxes currently on the canvas, no detection |
 | layer fields `auto` / `label` / `score` | — | auto-detect layer flag, class name, confidence |
 
 - `GET /element_tile_edit/models` → `{ "yolo": [{value,label,group}], "sam3": [{value,label,group}] }`
