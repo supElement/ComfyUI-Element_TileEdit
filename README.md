@@ -26,7 +26,7 @@
 > ⚠️ 使用 Moss 模型编辑需要搭配 [Moss-Image-Edit](https://huggingface.co/chinoll/Moss-Image-Edit/tree/main) lora。
 ---
 
-<img width="2393" height="1096" alt="image" src="https://github.com/user-attachments/assets/73decc5b-71c1-4702-8b24-8ebb70ef6cc5" />
+<img width="2393" height="1096" alt="comfyTileEdit" src="https://github.com/user-attachments/assets/0f3ca651-d3cd-4d9f-a06e-903fbe6f59f8" />
 
 ---
 
