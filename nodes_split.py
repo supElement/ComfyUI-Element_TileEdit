@@ -1351,13 +1351,17 @@ class ElementTileSplit:
         }
 
         bg, pref = _save_preview(source, unique_id)
-        ui = {"src": {"w": int(src_w), "h": int(src_h)}, "batch_size": [1]}
+        # 注意：ComfyUI 的 get_output_data 会把 ui 每个键的值当可迭代对象展开成列表
+        #   ui = {k: [y for x in uis for y in x[k]] for k in uis[0].keys()}
+        # 若值是 dict/str/int 等非 list，会被展开成“键名列表”/字符列表而损坏。
+        # 因此除 bg_image 本来就是 list 外，其余对象都包一层 list，前端 _handleExecuted 取 [0] 解包。
+        ui = {"src": [{"w": int(src_w), "h": int(src_h)}], "batch_size": [1]}
         if bg:
             ui["bg_image"] = bg
         if pref:
-            ui["preview"] = pref
+            ui["preview"] = [pref]
         if detect_info is not None:
-            ui["detections"] = detect_info
+            ui["detections"] = [detect_info]
 
 
         logging.info("[TileSplit] mode=%s | %d tile(s) | canvas %dx%d -> output %dx%d "
