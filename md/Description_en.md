@@ -178,7 +178,7 @@ In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detec
 | Control | Description |
 |---|---|
 | Dual-state button `yolo` / `sam3.1` | Shows the current backend; click to toggle. Each state keeps its own model / prompt (filter) / conf; in `sam3.1` the prompt input doubles in width (86px → 172px). |
-| Model dropdown | One dropdown reused per state: `— off —` = disable auto detection; YOLO lists every `.pt` under `models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm` grouped by folder; SAM3.1 lists `models/checkpoints` (file name contains `sam3` and ComfyUI-native loadable) plus `models/SAM3`. |
+| Model dropdown | One dropdown reused per state: `— off —` = disable auto detection; YOLO lists every `.pt` / `.safetensors` under `models/yolo`, `models/ultralytics/bbox`, `models/ultralytics/segm` grouped by folder (when both formats exist for one model only `.safetensors` is listed); SAM3.1 lists `models/checkpoints` (file name contains `sam3` and ComfyUI-native loadable) plus `models/SAM3`. |
 | Filter / prompt input | YOLO = `class filter` (optional, empty = all classes; placeholder becomes `filter: <first class of the model>`); SAM3.1 = text prompt (required). |
 | `classes: …` | YOLO only: the selected model's class list is fetched automatically (e.g. `classes: face`); truncated when long, hover for the full `id:name` list; shows `classes: ?` if unreadable. |
 | `conf` | Confidence threshold 0–1. YOLO default `0.25`; SAM3.1 default `0.5` (threshold on sigmoid box score). |
@@ -230,8 +230,22 @@ In `by Manual` mode, besides `Ctrl + drag` hand-drawn boxes, you can let a detec
 
 | Backend | Scanned folders | Notes |
 |---|---|---|
-| YOLO | `ComfyUI/models/yolo/`, `ComfyUI/models/ultralytics/bbox/`, `ComfyUI/models/ultralytics/segm/` | any ultralytics `.pt`; requires the `ultralytics` package (usually bundled with ComfyUI) |
+| YOLO | `ComfyUI/models/yolo/`, `ComfyUI/models/ultralytics/bbox/`, `ComfyUI/models/ultralytics/segm/` | ultralytics `.pt`, or `.safetensors` converted by this extension (see below); requires the `ultralytics` package (usually bundled with ComfyUI) |
 | SAM3.1 | `ComfyUI/models/checkpoints/` (default), `ComfyUI/models/SAM3/` | file name must contain `sam3` and be ComfyUI-native loadable; requires native SAM3/SAM3.1 checkpoint support in ComfyUI |
+
+**YOLO `.safetensors` format (optional)**
+
+- `.pt` checkpoints are pickled objects and run arbitrary code when loaded; `.safetensors` stores plain tensors only. The repo ships `tools/convert_yolo_to_safetensors.py`, which converts YOLO `.pt` to the `ets_yolo_safetensors_v1` format (state_dict + original network YAML / names / task / dtype metadata, no pickled model object).
+- Convert (run from the ComfyUI folder with ComfyUI's embedded Python):
+
+  ```bash
+  python custom_nodes/ComfyUI-Element_TileEdit/tools/convert_yolo_to_safetensors.py
+  # by default converts every .pt under models/yolo and models/ultralytics; files/folders can also be passed:
+  python custom_nodes/ComfyUI-Element_TileEdit/tools/convert_yolo_to_safetensors.py path/to/model.pt path/to/folder --overwrite --delete-pt
+  ```
+
+- The `.safetensors` file is written next to the source `.pt` with the same stem; the `.pt` is kept by default (delete it yourself after verifying, or pass `--delete-pt`). Before saving, the script self-checks that the network rebuilt from the metadata with the current `ultralytics` strictly accepts every weight; on load the network is rebuilt from the metadata and the weights are loaded, restoring structural differences between old checkpoints and new ultralytics (e.g. the SiLU activation of old YOLOv8 `SPPF.cv1`, `kpt_shape` for pose models), so detections match `.pt`. A few very old YOLOv8 checkpoints (e.g. early Detect heads with DWConv classification branches) can no longer be rebuilt by current `ultralytics`; the script prints `legacy architecture, keep the .pt` and skips them, and those models stay listed and usable as `.pt`.
+- When both `.pt` and `.safetensors` exist for the same model, the dropdown lists only `.safetensors`; saved workflows holding an old `.pt` path switch automatically to the same-name `.safetensors` (and `.pt` still works if no `.safetensors` exists). Only safetensors produced by this script are supported (files without the `ets_yolo_safetensors_v1` metadata are skipped).
 
 #### State fields and backend API (advanced)
 
@@ -240,7 +254,7 @@ Detection-related fields in `layout_data`:
 | Field | Default | Description |
 |---|---|---|
 | `detect_mode` | `"yolo"` | current backend: `"yolo"` / `"sam3"` |
-| `detect_yolo_model` / `detect_sam_model` | `""` | selected model (relative to `models`, e.g. `yolo/face_yolov8n.pt`, `checkpoints/sam3.1_multiplex_fp16.safetensors`); empty = off |
+| `detect_yolo_model` / `detect_sam_model` | `""` | selected model (relative to `models`, e.g. `yolo/face_yolov8n.safetensors` or `yolo/face_yolov8n.pt`, `checkpoints/sam3.1_multiplex_fp16.safetensors`); empty = off |
 | `detect_filter` | `""` | YOLO class filter |
 | `detect_prompt` | `""` | SAM3.1 text prompt |
 | `detect_yolo_conf` / `detect_sam_conf` | `0.25` / `0.5` | confidence thresholds |

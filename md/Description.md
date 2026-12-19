@@ -176,7 +176,7 @@
 | 控件 | 说明 |
 |---|---|
 | 双态按钮 `yolo` / `sam3.1` | 显示当前检测后端，点击在两种状态间切换。两种状态各自保存「模型 / 提示词（过滤）/ conf」，互不影响；切到 `sam3.1` 时提示词输入框自动加宽一倍（86px → 172px）。 |
-| 模型下拉 | 一个下拉按状态复用选项：`— off —` = 关闭自动检测；YOLO 状态按目录分组列出 `models/yolo`、`models/ultralytics/bbox`、`models/ultralytics/segm` 下全部 `.pt`；SAM3.1 状态列出 `models/checkpoints`（文件名含 `sam3` 且为 ComfyUI 原生可加载格式）与 `models/SAM3`。 |
+| 模型下拉 | 一个下拉按状态复用选项：`— off —` = 关闭自动检测；YOLO 状态按目录分组列出 `models/yolo`、`models/ultralytics/bbox`、`models/ultralytics/segm` 下全部 `.pt` / `.safetensors`（同一模型两种格式并存时只列 `.safetensors`）；SAM3.1 状态列出 `models/checkpoints`（文件名含 `sam3` 且为 ComfyUI 原生可加载格式）与 `models/SAM3`。 |
 | 过滤 / 提示词输入框 | YOLO 状态 = `class filter`（可选，留空 = 全部类别；占位符会变成 `filter: 模型第一个类别名`）；SAM3.1 状态 = 文本提示（必填）。 |
 | `classes: …` | 仅 YOLO 状态显示：选中模型后自动读取该模型的类别表（如 `classes: face`），类别多时省略号截断，鼠标悬停可看完整 `id:name` 列表；读取失败显示 `classes: ?`。 |
 | `conf` | 置信度阈值 0–1。YOLO 默认 `0.25`；SAM3.1 默认 `0.5`（框得分 sigmoid 后的阈值）。 |
@@ -228,8 +228,22 @@
 
 | 检测后端 | 扫描目录 | 说明 |
 |---|---|---|
-| YOLO | `ComfyUI/models/yolo/`、`ComfyUI/models/ultralytics/bbox/`、`ComfyUI/models/ultralytics/segm/` | 任意 ultralytics `.pt`；需要 `ultralytics` 包（ComfyUI 环境通常已含） |
+| YOLO | `ComfyUI/models/yolo/`、`ComfyUI/models/ultralytics/bbox/`、`ComfyUI/models/ultralytics/segm/` | ultralytics `.pt`，或本扩展转换的 `.safetensors`（见下）；需要 `ultralytics` 包（ComfyUI 环境通常已含） |
 | SAM3.1 | `ComfyUI/models/checkpoints/`（默认）、`ComfyUI/models/SAM3/` | 文件名需含 `sam3`，且为 ComfyUI 原生可加载格式；需要 ComfyUI 原生支持 SAM3/SAM3.1 checkpoint |
+
+**YOLO `.safetensors` 格式（可选）**
+
+- `.pt` checkpoint 是 pickle 对象，加载时会执行其中的任意代码；`.safetensors` 只保存纯张量。扩展自带转换脚本 `tools/convert_yolo_to_safetensors.py`，把 YOLO `.pt` 转成 `ets_yolo_safetensors_v1` 格式（state_dict + 原始网络 YAML / names / task / dtype 等元数据，不 pickle 模型对象）。
+- 转换（在 ComfyUI 目录下用其内嵌 Python 运行）：
+
+  ```bash
+  python custom_nodes/ComfyUI-Element_TileEdit/tools/convert_yolo_to_safetensors.py
+  # 默认转换 models/yolo 与 models/ultralytics 下的全部 .pt；也可指定文件或目录：
+  python custom_nodes/ComfyUI-Element_TileEdit/tools/convert_yolo_to_safetensors.py path/to/model.pt path/to/folder --overwrite --delete-pt
+  ```
+
+- 输出的 `.safetensors` 与源 `.pt` 同目录同文件名，默认保留 `.pt`（确认可用后可自行删除或加 `--delete-pt`）。脚本保存前会自检：用元数据 + 当前 `ultralytics` 重建网络并严格加载全部权重；加载时按元数据重建网络再灌入权重，并补回旧版 checkpoint 与新版 ultralytics 的结构差异（如旧 YOLOv8 `SPPF.cv1` 的 SiLU 激活、pose 模型的 `kpt_shape`），检测结果与 `.pt` 一致。极少数远古 YOLOv8 checkpoint（如早期带 DWConv 分类头的 Detect head）当前 `ultralytics` 已无法重建其结构，脚本会提示 `legacy architecture, keep the .pt` 并跳过，该模型继续以 `.pt` 形式列出和使用。
+- 下拉里同一模型同时存在 `.pt` 与 `.safetensors` 时只显示 `.safetensors`；旧工作流里保存的 `.pt` 路径会自动切换到同名 `.safetensors`（若 `.safetensors` 不存在则仍可用 `.pt`）。仅支持本脚本生成的 safetensors（缺少 `ets_yolo_safetensors_v1` 元数据的 safetensors 文件会被跳过）。
 
 #### 状态字段与后端接口（进阶）
 
@@ -238,7 +252,7 @@
 | 字段 | 默认 | 说明 |
 |---|---|---|
 | `detect_mode` | `"yolo"` | 当前后端：`"yolo"` / `"sam3"` |
-| `detect_yolo_model` / `detect_sam_model` | `""` | 选中的模型（相对 `models` 目录，如 `yolo/face_yolov8n.pt`、`checkpoints/sam3.1_multiplex_fp16.safetensors`）；空 = 关闭 |
+| `detect_yolo_model` / `detect_sam_model` | `""` | 选中的模型（相对 `models` 目录，如 `yolo/face_yolov8n.safetensors` 或 `yolo/face_yolov8n.pt`、`checkpoints/sam3.1_multiplex_fp16.safetensors`）；空 = 关闭 |
 | `detect_filter` | `""` | YOLO class filter |
 | `detect_prompt` | `""` | SAM3.1 文本提示 |
 | `detect_yolo_conf` / `detect_sam_conf` | `0.25` / `0.5` | 置信度阈值 |
