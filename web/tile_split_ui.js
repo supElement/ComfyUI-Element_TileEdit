@@ -74,6 +74,8 @@ function defaultState() {
     global_negative: "",
 	enable_layer_upscale: false,
     source: null, src_w: 0, src_h: 0,
+    detect_mode: "yolo", detect_yolo_model: "", detect_sam_model: "",
+    detect_prompt: "", detect_filter: "", detect_yolo_conf: 0.25, detect_sam_conf: 0.5, detect_max: 8,
     layers: [], selected: null, prompt_tab: "global",
   };
 }
@@ -600,8 +602,25 @@ function installStyles() {
 .ets-row.gaprow{cursor:default;opacity:.85}
 .ets-insert{position:absolute;left:4px;right:4px;height:0;border-top:2px solid #43d9d1;box-shadow:0 0 6px #43d9d1;pointer-events:none;z-index:5}
 .ets-prompts{border-top:1px solid #30384a;background:#141922;padding:4px 8px 8px;flex-shrink:0}
-.ets-ptabs{display:flex;gap:4px;margin-bottom:4px;align-items:center}
+.ets-ptabs{display:flex;gap:3px;margin-bottom:4px;align-items:center;flex-wrap:wrap;row-gap:4px}
 .ets-ptabs .ets-hint{color:#718096;margin-left:auto}
+.ets-dwrap{display:none;width:100%;margin-bottom:4px;align-items:center;gap:4px;flex-wrap:wrap;row-gap:4px;min-width:0}
+.ets.m-manual .ets-dwrap{display:flex}
+.ets-dwrap select{height:22px;max-width:128px;min-width:56px;padding:0 2px;background:#0d1118;color:#e9eef8;border:1px solid #333d50;border-radius:4px;outline:none;font:inherit}
+.ets-dwrap select.ets-dmodel{flex:0 1 128px}
+.ets-dwrap input[type=text]{height:22px;width:86px;padding:1px 4px;background:#0d1118;color:#e9eef8;border:1px solid #333d50;border-radius:4px;outline:none;font:inherit}
+.ets-dwrap input[type=text].ets-dprompt.sam{width:172px}
+.ets-dwrap input.ets-dnum{width:40px;height:22px;padding:1px 2px;background:#0d1118;color:#e9eef8;border:1px solid #333d50;border-radius:4px;outline:none;font:inherit;-moz-appearance:textfield;appearance:textfield}
+.ets-dwrap input.ets-dnum::-webkit-outer-spin-button,.ets-dwrap input.ets-dnum::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.ets-dwrap label{display:inline-flex;align-items:center;gap:3px;color:#919bad;white-space:nowrap}
+.ets-detect{height:22px;padding:0 8px;border:1px solid #2f7d55;background:#17301f;color:#7cf5b0;border-radius:4px;cursor:pointer;white-space:nowrap}
+.ets-detect:hover{background:#1f4a2e}
+.ets-detect:disabled{opacity:.4;cursor:not-allowed}
+.ets-dwrap .ets-detect{margin-left:auto}
+.ets-dwrap .ets-dclass{font-size:10px;line-height:22px;color:#8fa2c4;min-width:0;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 1 auto;}
+.ets-dwrap .ets-dstate{min-width:58px;text-align:center;padding:0 8px !important;height:22px;background:#2a4b7a !important;border-color:#4e7fc0 !important;color:#fff !important}
+.ets-dwrap .ets-dstate:hover{background:#33588c !important}
+.ets-ptabs .ets-status{margin-left:4px;max-width:200px;flex:0 1 auto}
 .ets textarea{width:100%;resize:none;background:#0d1118;color:#e9eef8;border:1px solid #333d50;border-radius:4px;padding:3px 6px;font:inherit;outline:none}
 .ets textarea.ets-p{height:72px;line-height:1.4}.ets textarea.ets-n{height:48px;margin-top:4px;line-height:1.4}
 .ets textarea:disabled{opacity:.45}
@@ -648,6 +667,7 @@ class TileSplitUI {
 	this._loadedMeta = null; 
     this.build(); this.attachEvents(); 
 	this.bindImageSource(); this.render();
+	this.loadModels();
   }
 
   /* ===== 持久化（工作流指纹门禁）===== */
@@ -803,6 +823,15 @@ class TileSplitUI {
   </div>
 </div>
 <div class="ets-prompts">
+  <div class="ets-dwrap">
+    <button class="ets-tabbtn ets-dstate" title="点击切换检测模型：YOLO（速度快）/ SAM3.1（文本提示，更精确） | Click to toggle: YOLO (fast) / SAM3.1 (text-prompted, more precise)">yolo</button>
+    <select class="ets-dmodel" title="选择检测模型文件 | Select detection model file"></select>
+    <input type="text" class="ets-dprompt" spellcheck="false">
+    <span class="ets-dclass"></span>
+    <label class="ets-dconf-wrap" title="置信度阈值 (0-1) | Confidence threshold (0-1)">conf <input type="number" class="ets-dnum ets-dconf" min="0" max="1" step="0.05"></label>
+    <label class="ets-dmax-wrap" title="SAM3.1 每个类别最多检测数量 | SAM3.1 max detections per category">max <input type="number" class="ets-dnum ets-dmax" min="1" max="100" step="1"></label>
+    <button class="ets-detect" title="立即检测当前图像中的目标并生成框图层 | Detect objects in the current image now">detect</button>
+  </div>
   <div class="ets-ptabs">
     <button class="ets-tabbtn" data-ptab="layer" title="当前选中图层的提示词 | Prompt for the selected layer">layer prompt</button>
     <button class="ets-tabbtn" data-ptab="global" title="应用于所有分块的全局提示词 | Global prompt applied to all tiles">global prompt</button>
@@ -824,6 +853,21 @@ class TileSplitUI {
     this.listEl = q(".ets-list"); this.countEl = q(".ets-count");
     this.pEl = q("textarea.ets-p"); this.nEl = q("textarea.ets-n");
     this.hintEl = q(".ets-hint"); this.fileEl = q(".ets-file");
+    this.dwrapEl = q(".ets-dwrap");
+    this.detectBtn = q(".ets-detect");
+    this.dstateBtn = q(".ets-dstate");
+    this.dmodelSel = q(".ets-dmodel");
+    this.dpromptEl = q(".ets-dprompt");
+    this.dclassEl = q(".ets-dclass");
+    this._clsCache = {};
+    this._clsLoading = {};
+    this.dconfEl = q(".ets-dconf");
+    this.dmaxEl = q(".ets-dmax");
+    this.dmaxWrap = q(".ets-dmax-wrap");
+    this._models = null;
+    this._modelsLoading = null;
+    this._detecting = false;
+    this._doptSig = "";
 
     eeMarkForward(this.root);
     this.pEl.setAttribute("data-ee-native-scroll", "");
@@ -850,6 +894,45 @@ class TileSplitUI {
     this.root.querySelectorAll("[data-ptab]").forEach(b => b.onclick = () => {
       this.state.prompt_tab = b.dataset.ptab; this.saveState(); this.render();
     });
+
+    // ---- YOLO / SAM3.1 自动检测控件 ----
+    this.dstateBtn.onclick = () => {
+      this.state.detect_mode = this._detectMode() === "sam3" ? "yolo" : "sam3";
+      this.saveState(); this.render();
+    };
+    this.dmodelSel.addEventListener("change", () => {
+      const v = this.dmodelSel.value || "";
+      if (this._detectMode() === "sam3") this.state.detect_sam_model = v;
+      else this.state.detect_yolo_model = v;
+      this.saveState();
+      this.syncDetectUI();
+      this.status(v ? "detector: " + v.split("/").pop() : "detector off");
+      if (this._detectMode() === "yolo" && v) this.loadClasses(v);
+    });
+    this.dpromptEl.addEventListener("input", () => {
+      clearTimeout(this._dptimer);
+      this._dptimer = setTimeout(() => {
+        if (this._detectMode() === "sam3") this.state.detect_prompt = this.dpromptEl.value;
+        else this.state.detect_filter = this.dpromptEl.value;
+        this.saveState();
+      }, 350);
+    });
+    this.dconfEl.addEventListener("change", () => {
+      let v = parseFloat(this.dconfEl.value);
+      if (!isFinite(v)) v = this._detectMode() === "sam3" ? 0.5 : 0.25;
+      v = clamp(v, 0, 1);
+      if (this._detectMode() === "sam3") this.state.detect_sam_conf = v;
+      else this.state.detect_yolo_conf = v;
+      this.dconfEl.value = v;
+      this.saveState();
+    });
+    this.dmaxEl.addEventListener("change", () => {
+      const v = clamp(Math.round(parseFloat(this.dmaxEl.value)) || 8, 1, 100);
+      this.state.detect_max = v;
+      this.dmaxEl.value = v;
+      this.saveState();
+    });
+    this.detectBtn.onclick = () => this.runDetect();
 	
     const gapp = this.root.querySelector("#ets-gappend");
     gapp.addEventListener("change", () => { 
@@ -957,11 +1040,11 @@ class TileSplitUI {
     const pdeb = fn => { clearTimeout(this._ptimer); this._ptimer = setTimeout(fn, 350); };
     this.pEl.addEventListener("input", () => {
       const t = this.promptTarget();
-      if (t) { t.obj[t.pk] = this.pEl.value; pdeb(() => this.saveState()); }
+      if (t) { t.obj[t.pk] = this.pEl.value; if (t.obj.auto) t.obj.auto = false; pdeb(() => this.saveState()); }
     });
     this.nEl.addEventListener("input", () => {
       const t = this.promptTarget();
-      if (t) { t.obj[t.nk] = this.nEl.value; pdeb(() => this.saveState()); }
+      if (t) { t.obj[t.nk] = this.nEl.value; if (t.obj.auto) t.obj.auto = false; pdeb(() => this.saveState()); }
     });
 
     this._ro = new ResizeObserver(() => {
@@ -979,6 +1062,7 @@ class TileSplitUI {
     this._unsubs = [];
     this._ro?.disconnect();
     clearTimeout(this._ptimer); 
+	clearTimeout(this._dptimer);
 	clearTimeout(this._statusTimer);
 	clearTimeout(this._roT);
     this.removeDocDragListeners();
@@ -1101,6 +1185,7 @@ class TileSplitUI {
     if (!this.inputConnected()) return;
     const up = this.upstreamImageRef();
     if (!up || !up.filename) return;
+    this.dropAutoLayers();
     this.setImg(this.imgUrl(up) + "&t=" + Date.now(), "upstream", null);
     this.status("upstream image changed");
   }
@@ -1154,6 +1239,25 @@ class TileSplitUI {
       this.saveState();
     }
     this.render();
+
+    // 后端在 workflow 运行时自动检测的结果：替换旧的自动检测图层并显示 bbox 框
+    const det = out.detections;
+    if (det && typeof det === "object") {
+      const detCls = Array.isArray(det.classes) ? det.classes : [];
+      if (det.ok && det.mode !== "sam3" && detCls.length && det.model) this._clsCache[det.model] = detCls;
+      if (det.ok) {
+        const n = this.applyDetections(Array.isArray(det.layers) ? det.layers : [], { sx: 1, sy: 1 });
+        let msg = `${det.mode === "sam3" ? "SAM3.1" : "YOLO"}: ${n} box(es) detected` +
+          (det.elapsed != null ? ` · ${det.elapsed}s` : "");
+        if (det.mode !== "sam3" && n === 0) {
+          const zmsg = this._detectZeroMsg(det.prompt || "", detCls, Number(det.raw_count) || 0);
+          if (zmsg) msg = zmsg;
+        }
+        this.status(msg);
+      } else if (det.error) {
+        this.status("auto detect failed: " + det.error);
+      }
+    }
   }
 
   async uploadImage(file) {
@@ -1546,11 +1650,11 @@ class TileSplitUI {
     this.drag = null; this.previewNewRect = null;
     if (!d) return;
     if (d.type === "new") this.finalizeNew(d);
-    else if (d.type === "corner") {
-      this.clampLayer(this.state.layers.find(x => x.id === d.id));
-      this.saveState(); this.render();
-    } else {
-      this.clampLayer(this.state.layers.find(x => x.id === d.id));
+    else {
+      const dl = this.state.layers.find(x => x.id === d.id);
+      // 用户手动调整过的自动检测框 → 固定为手绘层，下次检测不再替换
+      if (dl && dl.auto) dl.auto = false;
+      this.clampLayer(dl);
       this.saveState(); this.render();
     }
     this.updateHoverCursor(!!(e && (e.ctrlKey || e.metaKey)));
@@ -1776,11 +1880,290 @@ Ctrl + drag on canvas to draw a layer box</div>`;
     this.root.querySelectorAll("[data-ptab]").forEach(b => b.classList.toggle("on", b.dataset.ptab === s.prompt_tab));
     const layerMode = s.prompt_tab === "layer";
     this.pEl.disabled = this.nEl.disabled = (layerMode && !t);
+    this.pEl.placeholder = (layerMode && !t) ? "select a layer to edit its prompt" : "positive prompt";
+    this.nEl.placeholder = (layerMode && !t) ? "select a layer to edit its prompt" : "negative prompt";
     this.pEl.value = t ? (t.obj[t.pk] || "") : "";
     this.nEl.value = t ? (t.obj[t.nk] || "") : "";
     this.hintEl.textContent = layerMode
       ? (t ? "editing selected layer" : "select a layer to edit its prompt")
       : "applies to every tile";
+  }
+
+  /* ===== YOLO / SAM3.1 自动检测 ===== */
+  async loadModels(force = false) {
+    if (this._modelsLoading) return this._modelsLoading;
+    if (!force && this._models) return this._models;
+    const p = api.fetchApi("/element_tile_edit/models")
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(j => {
+        this._models = {
+          yolo: Array.isArray(j?.yolo) ? j.yolo : [],
+          sam3: Array.isArray(j?.sam3) ? j.sam3 : [],
+        };
+        this._doptSig = "";
+        this.syncDetectUI();
+        return this._models;
+      })
+      .catch(e => {
+        console.warn("[TileSplit] load detector models failed:", e);
+        if (!this._models) this._models = { yolo: [], sam3: [] };
+        this.syncDetectUI();
+        return this._models;
+      })
+      .finally(() => { this._modelsLoading = null; });
+    this._modelsLoading = p;
+    return p;
+  }
+
+  _detectMode() { return this.state.detect_mode === "sam3" ? "sam3" : "yolo"; }
+
+  // 读取某个 YOLO 模型的类别表（缓存）。返回 [{id, name}, ...]
+  loadClasses(model, force = false) {
+    if (!model) return Promise.resolve(null);
+    if (!force && this._clsCache[model]) return Promise.resolve(this._clsCache[model]);
+    if (this._clsLoading[model]) return this._clsLoading[model];
+    const p = api.fetchApi("/element_tile_edit/yolo_classes?model=" + encodeURIComponent(model))
+      .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(j => {
+        const cls = Array.isArray(j?.classes) ? j.classes : [];
+        this._clsCache[model] = cls;
+        if (this._detectModel("yolo") === model) this.syncDetectUI();
+        return cls;
+      })
+      .catch(e => {
+        console.warn("[TileSplit] load yolo classes failed:", e);
+        if (!this._clsCache[model]) this._clsCache[model] = [];
+        if (this._detectModel("yolo") === model) this.syncDetectUI();
+        return [];
+      })
+      .finally(() => { delete this._clsLoading[model]; });
+    this._clsLoading[model] = p;
+    return p;
+  }
+
+  // 过滤词与模型类别表完全不匹配时返回提示文本；有命中/无过滤/无类别信息时返回 null
+  _filterMissMsg(prompt, classes) {
+    const toks = String(prompt || "").split(",").map(t => t.trim().toLowerCase()).filter(Boolean);
+    const cls = (Array.isArray(classes) ? classes : []).map(c =>
+      (c && typeof c === "object") ? { id: c.id, name: String(c.name ?? "") } : { id: null, name: String(c) });
+    if (!toks.length || !cls.length) return null;
+    const hit = toks.some(t => cls.some(c => {
+      const ll = c.name.toLowerCase();
+      return t === ll || (c.id != null && t === String(c.id)) || (ll && ll.includes(t));
+    }));
+    if (hit) return null;
+    const names = cls.map(c => c.name).filter(Boolean);
+    return `filter "${String(prompt).trim()}" matched no class — model classes: ${names.slice(0, 8).join(", ")}` +
+      (names.length > 8 ? ` … (+${names.length - 8})` : "");
+  }
+
+  _detectZeroMsg(prompt, classes, rawCount) {
+    const cls = Array.isArray(classes) ? classes : [];
+    const names = cls.map(c => (c && typeof c === "object") ? c.name : c).filter(Boolean);
+    const miss = this._filterMissMsg(prompt, cls);
+    if (miss) return miss;
+    if (names.length && String(prompt || "").trim() && rawCount > 0) {
+      return `filter "${String(prompt).trim()}": 0 matched — model classes: ${names.slice(0, 8).join(", ")}`;
+    }
+    if (names.length) {
+      return `YOLO: 0 box(es) — try lower conf · model classes: ${names.slice(0, 8).join(", ")}`;
+    }
+    return "";
+  }
+
+  _detectModel(mode = this._detectMode()) {
+    const s = this.state;
+    return mode === "sam3" ? (s.detect_sam_model || "") : (s.detect_yolo_model || "");
+  }
+
+  syncDetectUI() {
+    if (!this.dwrapEl) return;
+    const s = this.state, mode = this._detectMode(), sam = mode === "sam3";
+    // 双态按钮：显示当前状态（yolo / sam3.1），点击切换
+    this.dstateBtn.textContent = sam ? "sam3.1" : "yolo";
+    this.dstateBtn.dataset.dstate = mode;
+    this.dstateBtn.title = sam
+      ? "当前：SAM3.1（文本提示，更精确）— 点击切换为 YOLO | Now: SAM3.1 (text-prompted) — click to switch to YOLO"
+      : "当前：YOLO（速度快）— 点击切换为 SAM3.1 | Now: YOLO (fast) — click to switch to SAM3.1";
+
+    // 一个下拉列表按状态复用：yolo 状态列 YOLO 模型，sam3 状态列 SAM3.1 模型
+    const list = (this._models && this._models[mode]) || [];
+    const curVal = this._detectModel(mode);
+    const sig = mode + "|" + (this._models ? "1" : "0") + "|" +
+      list.map(m => m.value + "|" + (m.label || "") + "|" + (m.group || "")).join(",");
+    if (this._doptSig !== sig) {
+      this._doptSig = sig;
+      const sel = this.dmodelSel;
+      sel.innerHTML = "";
+      const addOpt = (parent, value, text) => {
+        const o = document.createElement("option");
+        o.value = value; o.textContent = text; parent.appendChild(o); return o;
+      };
+      addOpt(sel, "", "— off —");
+      const groups = new Map();
+      for (const m of list) {
+        const g = m.group || mode;
+        if (!groups.has(g)) groups.set(g, []);
+        groups.get(g).push(m);
+      }
+      for (const [g, arr] of groups) {
+        const og = document.createElement("optgroup"); og.label = g;
+        for (const m of arr) addOpt(og, m.value, m.label || m.value);
+        sel.appendChild(og);
+      }
+      if (curVal && !list.some(m => m.value === curVal)) addOpt(sel, curVal, "⚠ " + curVal);
+      sel.value = curVal;
+    }
+    if (document.activeElement !== this.dmodelSel) this.dmodelSel.value = curVal;
+
+    // YOLO 模式：显示当前模型能检测的类别（选中模型时自动拉取），并按其类别名给出过滤示例
+    const yCls = (!sam && curVal) ? (this._clsCache[curVal] || null) : null;
+    if (!sam && curVal && !yCls && !this._clsLoading[curVal]) this.loadClasses(curVal);
+    if (this.dclassEl) {
+      if (sam) {
+        this.dclassEl.style.display = "none";
+        this.dclassEl.textContent = "";
+        this.dclassEl.title = "";
+      } else {
+        this.dclassEl.style.display = "";
+        if (!curVal) {
+          this.dclassEl.textContent = "";
+          this.dclassEl.title = "选择 YOLO 模型后显示其可检测的类别 | Select a YOLO model to see the classes it detects";
+        } else if (!yCls) {
+          this.dclassEl.textContent = "classes: …";
+          this.dclassEl.title = "读取模型类别中… | loading model classes…";
+        } else if (!yCls.length) {
+          this.dclassEl.textContent = "classes: ?";
+          this.dclassEl.title = "无法读取该模型的类别表 | could not read class names from this model";
+        } else {
+          const yn = yCls.map(c => c.name).filter(Boolean);
+          this.dclassEl.textContent = "classes: " + yn.join(", ");
+          this.dclassEl.title = "该 YOLO 模型可检测的类别（class filter 可填名称或 ID）| Classes this model detects (use name or ID in class filter): " +
+            yCls.map(c => `${c.id}:${c.name}`).join(", ");
+        }
+      }
+    }
+    const yFirst = (yCls && yCls.length) ? String(yCls[0].name) : "";
+    this.dpromptEl.placeholder = sam ? "prompt (e.g. face)" : (yFirst ? ("filter: " + yFirst) : "class filter");
+    this.dpromptEl.classList.toggle("sam", sam);
+    this.dpromptEl.title = sam
+      ? "SAM3.1 文本提示（必填）：逗号分隔多个目标，可用 名称:数量 限定（如 face:5） | SAM3.1 text prompt (required): comma-separated, optional 'name:N'"
+      : ("YOLO 类别过滤（可选）：逗号分隔类别名/ID，留空=全部类别 | Optional YOLO class filter, comma-separated names/IDs; empty = all" +
+        (yCls && yCls.length ? " | 当前模型类别: " + yCls.map(c => `${c.name}(${c.id})`).join(", ") : ""));
+    const pval = sam ? (s.detect_prompt || "") : (s.detect_filter || "");
+    if (document.activeElement !== this.dpromptEl) this.dpromptEl.value = pval;
+
+    const confVal = sam ? (s.detect_sam_conf ?? 0.5) : (s.detect_yolo_conf ?? 0.25);
+    if (document.activeElement !== this.dconfEl) this.dconfEl.value = confVal;
+    this.dconfEl.title = sam ? "SAM3.1 置信度阈值 (0-1) | SAM3.1 confidence threshold" : "YOLO 置信度阈值 (0-1) | YOLO confidence threshold";
+    this.dmaxWrap.style.display = sam ? "" : "none";
+    if (document.activeElement !== this.dmaxEl) this.dmaxEl.value = s.detect_max ?? 8;
+
+    this.detectBtn.disabled = !!this._detecting || !this.srcW;
+    this.detectBtn.textContent = this._detecting ? "…" : "detect";
+  }
+
+  dropAutoLayers() {
+    const before = this.state.layers.length;
+    this.state.layers = this.state.layers.filter(l => !l.auto);
+    if (this.state.layers.length !== before) {
+      if (!this.state.layers.some(l => l.id === this.state.selected)) this.state.selected = null;
+      this.saveState();
+    }
+  }
+
+  detectImageRef() {
+    const s = this.state;
+    if (this.inputConnected()) {
+      const up = this.upstreamImageRef();
+      if (up && up.filename) return up;
+      const pr = s.preview_ref || this._previewRef;
+      if (pr && pr.filename) return { filename: pr.filename, subfolder: pr.subfolder || "", type: pr.type || "input" };
+      return null;
+    }
+    return (s.source && s.source.filename) ? s.source : null;
+  }
+
+  async runDetect() {
+    if (this._detecting) return;
+    const s = this.state, mode = this._detectMode(), sam = mode === "sam3";
+    const model = this._detectModel(mode);
+    if (!model) { this.status("select a " + (sam ? "SAM3.1" : "YOLO") + " model first"); return; }
+    const prompt = String(this.dpromptEl.value || "");
+    if (sam) s.detect_prompt = prompt; else s.detect_filter = prompt;
+    if (sam && !prompt.trim()) {
+      this.status("SAM3.1 needs a text prompt (e.g. face)");
+      this.dpromptEl.focus();
+      return;
+    }
+    if (!this.srcW) { this.status("no image loaded"); return; }
+    const ref = this.detectImageRef();
+    if (!ref) { this.status("no image file yet — run the workflow once, then detect"); return; }
+    const conf = sam ? (s.detect_sam_conf ?? 0.5) : (s.detect_yolo_conf ?? 0.25);
+    this._detecting = true; this.syncDetectUI();
+    this.status(sam ? "SAM3.1 detecting…" : "YOLO detecting…");
+    try {
+      const res = await api.fetchApi("/element_tile_edit/detect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, model, prompt, conf, max_det: s.detect_max || 8, image: ref }),
+      });
+      let j = {};
+      try { j = await res.json(); } catch (_) {}
+      if (!res.ok || j.error) throw new Error(j.error || ("HTTP " + res.status));
+      const boxes = Array.isArray(j.boxes) ? j.boxes : [];
+      const iw = (j.image_size && j.image_size[0]) || this.srcW;
+      const ih = (j.image_size && j.image_size[1]) || this.srcH;
+      const n = this.applyDetections(boxes, { sx: this.srcW / iw, sy: this.srcH / ih });
+      const cls = Array.isArray(j.classes) ? j.classes : [];
+      if (!sam && cls.length) {
+        this._clsCache[model] = cls;
+        this.syncDetectUI();
+      }
+      let msg = `${sam ? "SAM3.1" : "YOLO"}: ${n} box(es) · ${j.elapsed ?? "?"}s`;
+      if (!sam && n === 0) {
+        const zmsg = this._detectZeroMsg(prompt, cls, Number(j.raw_count) || 0);
+        if (zmsg) msg = zmsg;
+      }
+      this.status(msg);
+    } catch (e) {
+      console.warn("[TileSplit] detect failed:", e);
+      this.status("detect failed: " + (e?.message || e));
+    } finally {
+      this._detecting = false; this.syncDetectUI();
+    }
+  }
+
+  /* 把检测结果转成图层（与手绘框同一套吸附/约束逻辑），替换旧的自动检测层，保留手绘层 */
+  applyDetections(boxes, opt = {}) {
+    const s = this.state;
+    if (!this.srcW || !this.srcH) return 0;
+    const sx = opt.sx ?? 1, sy = opt.sy ?? 1;
+    const div = s.div || 16, min = div * MIN_DIVS;
+    s.layers = s.layers.filter(l => !l.auto);
+    let added = 0, lastId = null;
+    for (const b of (boxes || [])) {
+      const bx = Number(b.x) || 0, by = Number(b.y) || 0, bw = Number(b.w) || 0, bh = Number(b.h) || 0;
+      const x1 = clamp(bx * sx, 0, this.srcW), y1 = clamp(by * sy, 0, this.srcH);
+      const x2 = clamp((bx + bw) * sx, 0, this.srcW), y2 = clamp((by + bh) * sy, 0, this.srcH);
+      if (x2 - x1 < 1 || y2 - y1 < 1) continue;
+      const x = clamp(snap(x1, div), 0, Math.max(0, this.srcW - min));
+      const y = clamp(snap(y1, div), 0, Math.max(0, this.srcH - min));
+      const w = clamp(snap(x2 - x1, div), min, this.srcW - x);
+      const h = clamp(snap(y2 - y1, div), min, this.srcH - y);
+      if (w <= 0 || h <= 0) continue;
+      const id = Date.now() + Math.floor(Math.random() * 100000) + added;
+      s.layers.push({
+        id, color: this.nextColor(), x, y, w, h,
+        upscale: s.unified.upscale, cols: 1, rows: 1, prompt: "", negative: "",
+        r_tl: 0, r_tr: 0, r_bl: 0, r_br: 0,
+        auto: true, label: b.label || "", score: (b.score ?? null),
+      });
+      lastId = id; added++;
+    }
+    if (added) s.selected = lastId;
+    this.saveState(); this.render();
+    return added;
   }
 
   /* ===== 状态/头部同步 ===== */
@@ -1831,6 +2214,7 @@ Ctrl + drag on canvas to draw a layer box</div>`;
       btn.classList.toggle("ovon", s.overlap_mode === btn.dataset.ov);
     });
     this.syncLoadButton();
+    this.syncDetectUI();
   }
   render() {
     this.syncHead(); this.layoutCanvas(); this.buildList(); this.draw(); this.syncPromptPanel();
