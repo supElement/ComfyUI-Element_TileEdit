@@ -944,7 +944,13 @@ class ElementTileSplit:
             else:
                 d_mode = ""
             d_model = str(data.get("detect_sam_model" if d_mode == "sam3" else "detect_yolo_model", "") or "").strip()
-            if d_mode and d_model:
+            # detect_lock: 开（默认）= 每次运行工作流都重新检测并替换自动框；关 = 不强制检测，直接使用画布上现有的框
+            d_lock = data.get("detect_lock", True)
+            if isinstance(d_lock, str):
+                d_lock = d_lock.strip().lower() not in ("0", "false", "off", "no", "")
+            if d_mode and d_model and not d_lock:
+                logging.info("[TileSplit] auto detect skipped on run (lock off): using %d existing layer(s)", len(layers))
+            if d_mode and d_model and d_lock:
                 try:
                     from . import detect as _ets_detect
                     if d_mode == "yolo":
