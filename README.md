@@ -79,12 +79,12 @@
 | 模型 | 推荐降噪值 | 参考注入方式 | 一致性 | 说明 |
 |---|---|---|---|---|
 | **Qwen-Image 2.1** | **1.0** | 参考 latent 精确插在 vision token 位置（image_slots），tile 保持原尺寸不 resize | ★★★★★ | 参考信号最原生，多数情况下可直接拉满。细节完全由模型生成，同时身份 / 结构保持一致 |
-| **Ideogram 4.6 DEV** | **0.7 – 1.0** | 纯文本 Qwen3-VL（13 层 tap）条件 + `ref_latents` VAE 参考，无 vision grounding | ★★★★ 待测 | 参考作为 `[text, refs, image]` 独立序列段注入，`grounding_px` 不参与。提示词建议先过官方 `Ideogram 4.6 Magic Prompt`（配 magic_prompt lora）改写成结构化 JSON caption。 |
 | **Qwen-Image Edit 2511** | **1.0** | 384×384 vision bucket + reference latent 双通道 | ★★★★ | 同 2509，推荐直接用 1.0 ，缺少细节 |
 | **Qwen-Image Edit 2509** | **1.0** | 384×384 vision bucket + reference latent 双通道 | ★★★★ | 与 2511 同源，参考通道成熟，可拉满，缺少细节 |
 | **FLUX.2 klein base** | **0.7 – 1.0** | 仅 reference-latent 通道（text encoder 为纯文本，无 vision grounding） | ★★★★ | 缺少 vision 通道, 面部有些油, 偏色, 可使用[Smart merge images节点](https://github.com/supElement/ComfyUI_Element_easy) 做色彩或变形校正，搭配防偏移类lora使用时可提升至★★★★☆ |
 | **Krea2 + krea2_identity_edit** | **0.7 – 0.8** | 手动重建 `[text｜source(frame=1)｜target(frame=0)]` in-context 前向 | ★★★☆ | 高降噪下色彩一致性最好，但有时会出现脏点，0.7–0.8 是清晰度与稳定的最佳平衡点 |
 | **MiniMax-H3-Image** | **0.8 - 1.0** | conditioning 的 `minimax_refs` 参考通道（每步原样重注入）+ `Picture 1:` vision | ★★★☆ | 参考作为独立序列段注入，vision 短边 1024、VAE 参考短边 1024–2048。推荐分块分辨率 4MP 左右，分辨率低时锁不住构图，结构会漂移。|
+| **Ideogram 4.6 DEV** | **0.7 – 1.0** | 纯文本 Qwen3-VL（13 层 tap）条件 + `ref_latents` VAE 参考，无 vision grounding | ★★★ 待测 | 参考作为 `[text, refs, image]` 独立序列段注入，`grounding_px` 不参与。提示词建议先过官方 `Ideogram 4.6 Magic Prompt`（配 magic_prompt lora）改写成结构化 JSON caption。 |
 | **FLUX.3 klein turbo** | **0.7 – 0.8** | text encoder 仅文本有效，无 vision grounding | ★★★ | 缺少细节、易变形（也可能是comfyUI实现的问题），优点是不容易脏 |
 | **FLUX.2 klein turbo** | **0.7 – 0.8** | 仅 reference-latent 通道（text encoder 为纯文本，无 vision grounding） | ★★★ | 缺少 vision 通道，参考信号弱一档，很容易脏、偏色, 可使用[Smart merge images节点](https://github.com/supElement/ComfyUI_Element_easy) 做色彩或变形校正，搭配防偏移类lora使用时可提升至★★★☆ |
 | **MiniMax-H3-Video** | **0.8 - 1.0** | 同 H3-Image 的 `minimax_refs` + `<Picture 1>:` vision；采样 latent 为 `(video, 全零 audio)` 两条流，解码只取视频流 | ★★☆ | 仅拆分节点工作流。把 H3-Image 工作流里的模型换成 H3 视频模型即可；参考尺寸按 p-h3 图像规则（vision 1MP 面积、VAE 参考与块同面积）。采样进度条里的音频流会被生成但丢弃。 缺少细节|
