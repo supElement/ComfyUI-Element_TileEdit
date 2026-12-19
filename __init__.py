@@ -57,4 +57,11 @@ try:
 except Exception:
     logging.warning("[Element TileEdit] ElementStrengthSchedule failed to load:\n%s", traceback.format_exc())
 
+# --- 检测路由（YOLO / SAM3.1 自动识别 bbox） ---
+try:
+    from .detect import register_routes as _ets_register_routes
+    _ets_register_routes()
+except Exception:
+    logging.warning("[Element TileEdit] detection routes failed to register:\n%s", traceback.format_exc())
+
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

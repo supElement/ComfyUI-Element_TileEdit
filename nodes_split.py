@@ -51,6 +51,20 @@ def _clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+def _as_float(v, default, lo=None, hi=None):
+    try:
+        f = float(v)
+        if math.isnan(f) or math.isinf(f):
+            return default
+    except Exception:
+        return default
+    if lo is not None:
+        f = max(lo, f)
+    if hi is not None:
+        f = min(hi, f)
+    return f
+
+
 def _snap(v, div):
     """四舍五入到 div 的整数倍。"""
     return int(round(v / div)) * div
@@ -117,8 +131,54 @@ def _norm_layers(data):
             "r_tr": max(0, int(l.get("r_tr", 0) or 0)),
             "r_bl": max(0, int(l.get("r_bl", 0) or 0)),
             "r_br": max(0, int(l.get("r_br", 0) or 0)),
+            "auto": bool(l.get("auto", False)),
+            "label": str(l.get("label", "") or ""),
+            "score": _as_float(l.get("score", 0), 0.0),
         })
     return layers
+
+
+AUTO_DETECT_COLORS = ("#38bdf8", "#4ade80", "#ffd93d", "#ff9a3d", "#d946ef",
+                      "#2dd4bf", "#f43f8e", "#5b8cff")
+
+
+def _layers_from_detections(boxes, src_w, src_h, div, layer_upscale=1.0):
+    """检测框（源图像素坐标）→ 手绘图层（吸附规则与前端 finalizeNew 一致）。"""
+    src_w, src_h = int(src_w), int(src_h)
+    min_s = max(1, min(div * 2, src_w, src_h))
+    out = []
+    base_t = int(time.time() * 1000) % 100000000
+    for i, b in enumerate(boxes or []):
+        try:
+            bx, by = float(b.get("x", 0)), float(b.get("y", 0))
+            bw, bh = float(b.get("w", 0)), float(b.get("h", 0))
+        except Exception:
+            continue
+        x1 = _clamp(bx, 0.0, float(src_w))
+        y1 = _clamp(by, 0.0, float(src_h))
+        x2 = _clamp(bx + bw, 0.0, float(src_w))
+        y2 = _clamp(by + bh, 0.0, float(src_h))
+        if x2 - x1 < 1.0 or y2 - y1 < 1.0:
+            continue
+        x = _clamp(_snap(x1, div), 0, max(0, src_w - min_s))
+        y = _clamp(_snap(y1, div), 0, max(0, src_h - min_s))
+        w = _clamp(_snap(x2 - x1, div), min_s, src_w - x)
+        h = _clamp(_snap(y2 - y1, div), min_s, src_h - y)
+        if w <= 0 or h <= 0:
+            continue
+        out.append({
+            "id": f"auto_{base_t}_{i}",
+            "color": AUTO_DETECT_COLORS[i % len(AUTO_DETECT_COLORS)],
+            "x": int(x), "y": int(y), "w": int(w), "h": int(h),
+            "upscale": float(layer_upscale),
+            "cols": 1, "rows": 1,
+            "prompt": "", "negative": "",
+            "r_tl": 0, "r_tr": 0, "r_bl": 0, "r_br": 0,
+            "auto": True,
+            "label": str(b.get("label", "") or ""),
+            "score": _as_float(b.get("score", 0), 0.0),
+        })
+    return out
 
 
 def _overlap_px(mode, px_val, pct_val, tile_edge):
@@ -873,6 +933,50 @@ class ElementTileSplit:
         source = _load_source_image(data, image)
         _, src_h, src_w, channels = source.shape
 
+        # ---- by Manual 模式：YOLO / SAM3.1 自动检测 bbox（检测框作为图层参与后续全部分块逻辑）----
+        detect_info = None
+        if mode == "manual":
+            d_raw = str(data.get("detect_mode", "yolo") or "").strip().lower()
+            if d_raw in ("sam3", "sam3.1", "sam3_1"):
+                d_mode = "sam3"
+            elif d_raw == "yolo":
+                d_mode = "yolo"
+            else:
+                d_mode = ""
+            d_model = str(data.get("detect_sam_model" if d_mode == "sam3" else "detect_yolo_model", "") or "").strip()
+            if d_mode and d_model:
+                try:
+                    from . import detect as _ets_detect
+                    if d_mode == "yolo":
+                        d_prompt = str(data.get("detect_filter", "") or "")
+                        d_conf = _as_float(data.get("detect_yolo_conf"), 0.25, 0.0, 1.0)
+                    else:
+                        d_prompt = str(data.get("detect_prompt", "") or "")
+                        d_conf = _as_float(data.get("detect_sam_conf"), 0.5, 0.0, 1.0)
+                    d_max = int(_clamp(int(_as_float(data.get("detect_max"), 8)), 1, 100))
+                    d_info = {}
+                    det_res = _ets_detect.detect_from_tensor(
+                        source, d_mode, d_model, prompt=d_prompt, conf=d_conf, max_det=d_max, info=d_info)
+                    new_layers = _layers_from_detections(
+                        det_res.get("boxes") or [], src_w, src_h, div, u_up)
+                    # 只替换之前自动检测生成的图层，保留用户手动画的框
+                    layers = [l for l in layers if not l.get("auto")] + new_layers
+                    detect_info = {
+                        "ok": True, "mode": d_mode, "model": d_model,
+                        "prompt": d_prompt,
+                        "classes": det_res.get("classes") or [],
+                        "layers": new_layers, "count": len(new_layers),
+                        "raw_count": det_res.get("raw_count", len(det_res.get("boxes") or [])),
+                        "elapsed": det_res.get("elapsed"),
+                        "image_size": det_res.get("image_size"),
+                    }
+                    logging.info("[TileSplit] auto detect (%s / %s): %d box(es) -> %d layer(s) in %ss",
+                                 d_mode, d_model, detect_info["raw_count"],
+                                 len(new_layers), detect_info["elapsed"])
+                except Exception as e:
+                    logging.warning("[TileSplit] auto detect failed (%s / %s): %s", d_mode, d_model, e)
+                    detect_info = {"ok": False, "mode": d_mode, "model": d_model, "error": str(e)}
+
         # 画布按 div 上取整会略大于真实输出尺寸；边缘块不补外部像素，
         # 而是整块向画面内平移，合并后再裁回真实尺寸。
         exact_w = max(1, int(round(src_w * u_up)))
@@ -1246,6 +1350,8 @@ class ElementTileSplit:
             ui["bg_image"] = bg
         if pref:
             ui["preview"] = pref
+        if detect_info is not None:
+            ui["detections"] = detect_info
 
 
         logging.info("[TileSplit] mode=%s | %d tile(s) | canvas %dx%d -> output %dx%d "
