@@ -2002,7 +2002,16 @@ Ctrl + drag on canvas to draw a layer box</div>`;
 
     // 一个下拉列表按状态复用：yolo 状态列 YOLO 模型，sam3 状态列 SAM3.1 模型
     const list = (this._models && this._models[mode]) || [];
-    const curVal = this._detectModel(mode);
+    let curVal = this._detectModel(mode);
+    // 旧工作流里保存的可能是 .pt 路径；若同名 .safetensors 已转换出来，自动切到 .safetensors
+    if (curVal && list.length && !list.some(m => m.value === curVal)) {
+      const twin = curVal.replace(/\.pt$/i, ".safetensors");
+      if (twin !== curVal && list.some(m => m.value === twin)) {
+        curVal = twin;
+        if (mode === "sam3") s.detect_sam_model = twin; else s.detect_yolo_model = twin;
+        if (typeof this.saveState === "function") this.saveState();
+      }
+    }
     const sig = mode + "|" + (this._models ? "1" : "0") + "|" +
       list.map(m => m.value + "|" + (m.label || "") + "|" + (m.group || "")).join(",");
     if (this._doptSig !== sig) {
